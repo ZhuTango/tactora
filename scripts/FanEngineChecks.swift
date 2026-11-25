@@ -1,11 +1,12 @@
 import Foundation
 final class Hardware: FanHardware {
  var modes = [0,0]; var failWrite = false; var failRestore = false; var failSensor = false
+ var temperature: Double = 75
  var actual: Double = 3000
  var written: [Double] = []; var restores = 0
  func sample(requiredKeys: [String]?) throws -> FanSnapshot {
   if failSensor { throw FanControlError(message: "sensor lost") }
-  return FanSnapshot(chip: "Apple M1 Max", temperatures: ["Tp01":75], fans: (0..<2).map { FanReading(id:$0, minimum:1500, maximum:5500, actual:actual, target:3000, mode:modes[$0], modeKey:"F\($0)Md") })
+  return FanSnapshot(chip: "Apple M1 Max", temperatures: ["Tp01":temperature], fans: (0..<2).map { FanReading(id:$0, minimum:1500, maximum:5500, actual:actual, target:3000, mode:modes[$0], modeKey:"F\($0)Md") })
  }
  func set(_ fan: FanReading, rpm: Double) throws { modes[fan.id] = 1; if failWrite && fan.id == 1 { throw FanControlError(message:"write failed") }; written.append(rpm) }
  func restore(_ ids: [Int]) throws { restores += 1; if failRestore { throw FanControlError(message:"restore failed") }; for id in ids { modes[id] = 0 } }
@@ -40,6 +41,21 @@ final class Hardware: FanHardware {
   precondition(engine.active, "Allow spin-up")
   engine.renew(now: 71); engine.tick(now: 71, thermalOK: true)
   precondition(!engine.active && hw.modes == [0,0], "Stalled fan must restore system mode")
+  // At the response deadline the fans have reached the last command.
+  // A new temperature spike must not retroactively make that response late.
+  hw.temperature = 55; hw.actual = 0
+  try engine.enable(curve: FanCurve(low: 50, high: 90), now: 80)
+  hw.actual = hw.written.last!
+  hw.temperature = 80
+  engine.renew(now: 100); engine.tick(now: 100, thermalOK: true)
+  precondition(engine.active && hw.written.last == 4500, "A new target must get its own response window")
+  hw.actual = 0
+  for t in 1...11 {
+   let time = Double(100 + 2 * t)
+   hw.temperature = Double(85 + t % 2)
+   engine.renew(now: time); engine.tick(now: time, thermalOK: true)
+  }
+  precondition(!engine.active, "Changing targets must never mask an unresponsive fan")
   hw.modes = [1,1]
   do { try engine.enable(curve: FanCurve(), now: 50); preconditionFailure("must not steal") } catch {}
   precondition(hw.modes == [1,1])

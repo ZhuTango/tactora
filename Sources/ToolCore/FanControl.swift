@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 struct FanControlError: LocalizedError {
     let message: String
@@ -73,6 +74,7 @@ final class FanEngine {
     private var curve = FanCurve()
     private var filter = FanTemperatureFilter()
     private var heartbeat: TimeInterval = 0
+    private var commandedRPM: [Int: Double] = [:]
     private var responseSince: [Int: TimeInterval] = [:]
     private(set) var active = false
     private(set) var message = "系统自动控制"
@@ -93,7 +95,7 @@ final class FanEngine {
         let ids = initial.fans.map(\.id)
         try saveOwned(ids) // Journal before the first hardware mutation.
         owned = ids; keys = initial.temperatures.keys.sorted(); self.curve = curve
-        filter = FanTemperatureFilter(); responseSince = [:]; heartbeat = now; active = true
+        filter = FanTemperatureFilter(); commandedRPM = [:]; responseSince = [:]; heartbeat = now; active = true
         do { try apply(now: now) }
         catch { stop(reason: error.localizedDescription); throw error }
     }
@@ -115,19 +117,26 @@ final class FanEngine {
         for fan in value.fans {
             guard fan.minimum > 0, fan.maximum > fan.minimum, fan.maximum <= 20000 else { throw FanControlError(message: "无效风扇转速范围。") }
             let target = curve.rpm(temperature: temperature, minimum: fan.minimum, maximum: fan.maximum).rounded()
-            if abs(fan.actual - target) > max(300, target * 0.2) {
-                if responseSince[fan.id] == nil { responseSince[fan.id] = now }
-                if now - responseSince[fan.id]! >= 20 {
-                    throw FanControlError(message: "风扇 \(fan.id + 1) 未在 20 秒内响应目标转速。")
-                }
-            } else { responseSince[fan.id] = nil }
+            // This sample can only describe the response to a previously accepted command.
+            if let previous = commandedRPM[fan.id],
+               abs(fan.actual - previous) <= max(300, previous * 0.2) {
+                responseSince[fan.id] = nil
+            }
+            if abs(fan.actual - target) <= max(300, target * 0.2) {
+                responseSince[fan.id] = nil
+            } else if let since = responseSince[fan.id], now - since >= 20 {
+                throw FanControlError(message: "风扇 \(fan.id + 1) 未在 20 秒内响应，实际 \(Int(fan.actual)) RPM，上次目标 \(Int(commandedRPM[fan.id] ?? target)) RPM。")
+            } else if responseSince[fan.id] == nil {
+                responseSince[fan.id] = now
+            }
             try hardware.set(fan, rpm: target)
+            commandedRPM[fan.id] = target
         }
         snapshot = try hardware.sample(requiredKeys: keys)
         snapshot?.active = true; message = "正在按 CPU 核心最高温度调速"; snapshot?.message = message
     }
     func stop(reason: String) {
-        if active { NSLog("Tactora fan control stopped: %@", reason) }
+        if active { Logger(subsystem: "local.tango.macbglive", category: "FanControl").notice("控速回退：\(reason, privacy: .public)") }
         active = false; snapshot?.active = false
         guard !owned.isEmpty else { message = reason; return }
         do {

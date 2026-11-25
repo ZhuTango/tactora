@@ -127,10 +127,6 @@ final class NativeFanHardware: FanHardware {
     private let smc: FanSMC
     init() throws { smc = try FanSMC() }
     func sample(requiredKeys: [String]?) throws -> FanSnapshot { try smc.snapshot(requiredKeys: requiredKeys) }
-    private func floatBytes(_ value: Double) -> [UInt8] {
-        let bits = Float(value).bitPattern
-        return (0..<4).map { UInt8(truncatingIfNeeded: bits >> ($0 * 8)) }
-    }
     func set(_ fan: FanReading, rpm: Double) throws {
         guard (0...7).contains(fan.id), rpm.isFinite, rpm >= fan.minimum, rpm <= fan.maximum else {
             throw FanControlError(message: "无效风扇目标。")
@@ -145,13 +141,24 @@ final class NativeFanHardware: FanHardware {
             do {
                 guard (0...7).contains(id) else { throw FanControlError(message: "无效恢复目标。") }
                 let modeKey = (try? smc.read("F\(id)md")) != nil ? "F\(id)md" : "F\(id)Md"
-                try smc.write(modeKey, bytes: [0])
-                try smc.write("F\(id)Tg", bytes: floatBytes(0))
-                guard [0,3].contains(try smc.number(modeKey)) else { throw FanControlError(message: "自动模式读回失败。") }
+                try restoreAutomaticFanMode(modeKey, read: smc.number, write: smc.write,
+                    pause: { Thread.sleep(forTimeInterval: 0.05) })
             } catch { failures.append(error.localizedDescription) }
         }
         if !failures.isEmpty { throw FanControlError(message: failures.joined(separator: "；")) }
     }
+}
+
+/// Once automatic mode is requested, the system owns the RPM target.
+func restoreAutomaticFanMode(_ modeKey: String, read: (String) throws -> Double,
+                             write: (String, [UInt8]) throws -> Void, pause: () -> Void) throws {
+    if [0, 3].contains(try read(modeKey)) { return }
+    try write(modeKey, [0])
+    for attempt in 0...10 {
+        if [0, 3].contains(try read(modeKey)) { return }
+        if attempt < 10 { pause() }
+    }
+    throw FanControlError(message: "自动模式读回失败。")
 }
 
 /// SMC mode/target changes can settle after the write returns. Never send a target

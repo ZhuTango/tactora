@@ -16,6 +16,15 @@ import Foundation
    preconditionFailure("Unaccepted mode must fail")
   } catch {}
   precondition(waits == 10 && writes == ["F0Md"], "Do not write target when mode fails")
+  mode = 1; waits = 0; writes = []
+  try restoreAutomaticFanMode("F0Md", read: { _ in mode }, write: { key, bytes in
+   precondition(bytes == [0]); writes.append(key)
+  }, pause: { waits += 1; if waits == 2 { mode = 3 } })
+  precondition(writes == ["F0Md"] && waits == 2, "Do not clear the system-owned RPM target")
+  do {
+   try restoreAutomaticFanMode("F0Md", read: { _ in 1 }, write: { _, _ in }, pause: {})
+   preconditionFailure("Unconfirmed automatic mode must keep recovery pending")
+  } catch {}
   var warning = FanWarningState()
   let start = Date()
   for second in stride(from: 0, to: 30, by: 2) {
