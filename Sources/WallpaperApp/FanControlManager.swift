@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import OSLog
 
 @MainActor
 func refreshFanHelperRegistration(previous: String?, current: String,
@@ -34,6 +35,7 @@ struct FanConnectionRecovery {
 }
 
 @MainActor final class FanControlManager {
+    private static let log = Logger(subsystem: "local.tango.macbglive", category: "FanConnection")
     private static let registrationKey = "fans.helperRegisteredBuild.v1"
     private static var currentBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown" }
     private var registrationUpdating = false
@@ -137,7 +139,7 @@ struct FanConnectionRecovery {
         if let timer { RunLoop.main.add(timer, forMode: .common) }
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated {
-            self?.warning = FanWarningState(); self?.sleeping = true; self?.disconnect(); self?.active = false
+            self?.prepareForSleep()
         } })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated {
             self?.sleeping = false; self?.recovery.reset()
@@ -145,6 +147,25 @@ struct FanConnectionRecovery {
         } })
         if enabled { setEnabled(true) }
         else if serviceEnabled(), defaults.string(forKey: Self.registrationKey) != Self.currentBuild { authorize() }
+    }
+    private func prepareForSleep() {
+        guard !sleeping else { return }
+        sleeping = true
+        warning = FanWarningState()
+        guard enabled, connection != nil else { disconnect(); return }
+        // Stop hardware control but keep the authenticated connection warm through dark wakes.
+        // The helper also independently releases ownership on sleep and lease expiry.
+        generation += 1
+        configureTimeout?.cancel(); configureTimeout = nil
+        configuring = false; inFlight = false; heartbeatStarted = nil; active = false
+        let token = generation
+        proxy()?.configure(false, low: curve.low, high: curve.high) { [weak self] ok, _ in
+            Task { @MainActor in
+                guard let self, token == self.generation, !ok else { return }
+                self.disconnect()
+            }
+        }
+        changed()
     }
     func setEnabled(_ value: Bool) {
         generation += 1; configuring = false; inFlight = false; heartbeatStarted = nil
@@ -236,6 +257,7 @@ struct FanConnectionRecovery {
                 do { try await Task.sleep(nanoseconds: UInt64(FanConnectionRecovery.configurationTimeout * 1_000_000_000)) }
                 catch { return }
                 guard let self, token == self.generation, self.configuring else { return }
+                Self.log.notice("配置请求超时，重新建立温控连接")
                 self.disconnect(); self.message = "辅助服务响应超时，等待自动重连。"; self.changed()
             }
             proxy()?.configure(true, low: curve.low, high: curve.high) { [weak self] ok, status in Task { @MainActor in
@@ -256,6 +278,7 @@ struct FanConnectionRecovery {
         } } as? FanHelperProtocol
     }
     func poll() {
+        guard !sleeping else { return }
         let time = now()
         history.removeAll { time.timeIntervalSince($0.time) > 900 || $0.time > time }
         checkWarning(at: time)
@@ -263,7 +286,10 @@ struct FanConnectionRecovery {
            recovery.canAttempt(at: now()) {
             connectAndConfigure()
         }
-        if let started = heartbeatStarted, now().timeIntervalSince(started) >= 6 {
+        // The helper owns the six-second hardware lease. A delayed XPC reply gets
+        // a separate transport deadline before the client tears down the connection.
+        if let started = heartbeatStarted, time.timeIntervalSince(started) >= FanConnectionRecovery.configurationTimeout {
+            Self.log.notice("心跳回复超时，重新建立温控连接")
             disconnect()
             message = "辅助服务心跳超时，正在重新连接。"; changed()
         }

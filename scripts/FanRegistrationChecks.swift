@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 @main struct FanRegistrationChecks {
  @MainActor static func main() async throws {
   var recovery = FanConnectionRecovery()
@@ -32,6 +32,16 @@ import Foundation
   let stopped = probes
   now = now.addingTimeInterval(600); manager.poll()
   precondition(probes == stopped && !manager.enabled, "Explicit off cancels automatic recovery")
+  manager.start()
+  manager.setEnabled(true)
+  let center = NSWorkspace.shared.notificationCenter
+  center.post(name: NSWorkspace.willSleepNotification, object: nil)
+  let sleepingProbes = probes
+  now = now.addingTimeInterval(900); manager.poll()
+  precondition(probes == sleepingProbes && manager.enabled, "Sleep must suppress reconnection and retain intent")
+  center.post(name: NSWorkspace.didWakeNotification, object: nil)
+  precondition(probes == sleepingProbes + 1, "Wake should reconnect immediately")
+  manager.stop()
   var events: [String] = []
   func refresh(_ previous: String?, fail: Bool = false) async throws {
    try await refreshFanHelperRegistration(previous: previous, current: "102", unregister: {
