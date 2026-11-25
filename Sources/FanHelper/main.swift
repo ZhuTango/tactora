@@ -11,7 +11,26 @@ import SystemConfiguration
     private var lastUpdate: TimeInterval = 0
     private var idleSince = FanService.now
     static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    static var competing: Bool { NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.crystalidea.macsfancontrol" } }
+    // LaunchServices can block indefinitely in a launch daemon. Read the kernel
+    // process names so this check never waits on a GUI session's XPC reply.
+    static var competing: Bool {
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        var size = 0
+        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0 else { return true }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var entries = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 64)
+        size = entries.count * stride
+        let status = entries.withUnsafeMutableBytes {
+            sysctl(&mib, 4, $0.baseAddress, &size, nil, 0)
+        }
+        guard status == 0 else { return true }
+        return entries.prefix(size / stride).contains { entry in
+            var name = entry.kp_proc.p_comm
+            return withUnsafeBytes(of: &name) {
+                String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) == "Macs Fan Control"
+            }
+        }
+    }
     static var thermalOK: Bool { ProcessInfo.processInfo.thermalState == .nominal }
     init(engine: FanEngine) {
         self.engine = engine
