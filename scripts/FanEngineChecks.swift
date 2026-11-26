@@ -2,11 +2,12 @@ import Foundation
 final class Hardware: FanHardware {
  var modes = [0,0]; var failWrite = false; var failRestore = false; var failSensor = false
  var temperature: Double = 75
+ var maxima = [5500.0, 5500.0]
  var actual: Double = 3000
  var written: [Double] = []; var restores = 0
  func sample(requiredKeys: [String]?) throws -> FanSnapshot {
   if failSensor { throw FanControlError(message: "sensor lost") }
-  return FanSnapshot(chip: "Apple M1 Max", temperatures: ["Tp01":temperature], fans: (0..<2).map { FanReading(id:$0, minimum:1500, maximum:5500, actual:actual, target:3000, mode:modes[$0], modeKey:"F\($0)Md") })
+  return FanSnapshot(chip: "Apple M1 Max", temperatures: ["Tp01":temperature], fans: (0..<2).map { FanReading(id:$0, minimum:1500, maximum:maxima[$0], actual:actual, target:3000, mode:modes[$0], modeKey:"F\($0)Md") })
  }
  func set(_ fan: FanReading, rpm: Double) throws { modes[fan.id] = 1; if failWrite && fan.id == 1 { throw FanControlError(message:"write failed") }; written.append(rpm) }
  func restore(_ ids: [Int]) throws { restores += 1; if failRestore { throw FanControlError(message:"restore failed") }; for id in ids { modes[id] = 0 } }
@@ -56,6 +57,17 @@ final class Hardware: FanHardware {
    engine.renew(now: time); engine.tick(now: time, thermalOK: true)
   }
   precondition(!engine.active, "Changing targets must never mask an unresponsive fan")
+  hw.maxima = [5348, 5776]; hw.temperature = 55
+  try engine.enable(curve: FanCurve(), now: 130)
+  try engine.enable(curve: FanCurve(), fullSpeed: true, now: 131)
+  precondition(Array(hw.written.suffix(2)) == hw.maxima && engine.active)
+  try engine.enable(curve: FanCurve(), now: 132)
+  precondition(hw.written.last! < 5776, "Switching back must apply the curve immediately")
+  hw.temperature = 100; engine.renew(now: 133); engine.tick(now: 133, thermalOK: true)
+  precondition(Array(hw.written.suffix(2)) == hw.maxima, "High temperature saturates the curve")
+  try engine.enable(curve: FanCurve(), fullSpeed: true, now: 134)
+  engine.tick(now: 141, thermalOK: true)
+  precondition(!engine.active && hw.modes == [0,0], "Full speed must release on disconnect")
   hw.modes = [1,1]
   do { try engine.enable(curve: FanCurve(), now: 50); preconditionFailure("must not steal") } catch {}
   precondition(hw.modes == [1,1])

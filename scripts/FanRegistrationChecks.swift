@@ -1,6 +1,11 @@
 import AppKit
 @main struct FanRegistrationChecks {
  @MainActor static func main() async throws {
+  let repeats = DispatchSemaphore(value: 0)
+  let heartbeat = FanHeartbeat(send: { done in repeats.signal(); done() }, timedOut: { preconditionFailure() })
+  withExtendedLifetime(heartbeat) {
+   for _ in 0..<3 { precondition(repeats.wait(timeout: .now() + 4) == .success, "Heartbeat must run while the main actor is occupied") }
+  }
   var recovery = FanConnectionRecovery()
   let start = Date(timeIntervalSince1970: 1_000)
   precondition(recovery.canAttempt(at: start))
@@ -18,7 +23,7 @@ import AppKit
   defaults.removePersistentDomain(forName: suite)
   defer { defaults.removePersistentDomain(forName: suite) }
   var now = start, probes = 0
-  let manager = FanControlManager(defaults: defaults, now: { now }, serviceEnabled: { probes += 1; return false })
+  let manager = FanControlManager(defaults: defaults, now: { now }, competing: { false }, serviceEnabled: { probes += 1; return false })
   manager.setEnabled(true)
   precondition(probes == 1 && manager.enabled && !manager.active)
   for delay: TimeInterval in [2, 4, 8, 10, 10, 10, 10, 10] {
@@ -42,6 +47,12 @@ import AppKit
   center.post(name: NSWorkspace.didWakeNotification, object: nil)
   precondition(probes == sleepingProbes + 1, "Wake should reconnect immediately")
   manager.stop()
+  let otherController = FanControlManager(defaults: defaults, competing: { true }, serviceEnabled: {
+   preconditionFailure("Never register or contact hardware while another controller is active")
+  })
+  otherController.setEnabled(false)
+  otherController.toggleFullSpeed()
+  precondition(!otherController.fullSpeed && !otherController.enabled && !otherController.active)
   var events: [String] = []
   func refresh(_ previous: String?, fail: Bool = false) async throws {
    try await refreshFanHelperRegistration(previous: previous, current: "102", unregister: {

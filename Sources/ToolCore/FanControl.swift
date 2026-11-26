@@ -72,6 +72,7 @@ final class FanEngine {
     private var owned: [Int]
     private var keys: [String] = []
     private var curve = FanCurve()
+    private var fullSpeed = false
     private var filter = FanTemperatureFilter()
     private var heartbeat: TimeInterval = 0
     private var commandedRPM: [Int: Double] = [:]
@@ -84,10 +85,15 @@ final class FanEngine {
         self.hardware = hardware; self.owned = owned; self.saveOwned = saveOwned
         if !owned.isEmpty { stop(reason: "恢复上次中断的温控会话") }
     }
-    func enable(curve: FanCurve, now: TimeInterval) throws {
+    func enable(curve: FanCurve, fullSpeed: Bool = false, now: TimeInterval) throws {
         guard curve.valid else { throw FanControlError(message: "温度需在 40–95°C 之间，且至少相差 10°C。") }
         guard !recoveryPending else { throw FanControlError(message: "仍在恢复系统控制，请稍后再试。") }
-        if active { self.curve = curve; heartbeat = now; return }
+        self.fullSpeed = fullSpeed
+        if active {
+            self.curve = curve; heartbeat = now
+            do { try apply(now: now) } catch { stop(reason: error.localizedDescription); throw error }
+            return
+        }
         let initial = try hardware.sample(requiredKeys: nil)
         guard initial.fans.allSatisfy({ $0.mode == 0 || $0.mode == 3 }) else {
             throw FanControlError(message: "风扇已处于手动模式，请先在其他控速软件中恢复自动模式并退出。")
@@ -116,7 +122,7 @@ final class FanEngine {
         let temperature = filter.update(maximum, now: now)
         for fan in value.fans {
             guard fan.minimum > 0, fan.maximum > fan.minimum, fan.maximum <= 20000 else { throw FanControlError(message: "无效风扇转速范围。") }
-            let target = curve.rpm(temperature: temperature, minimum: fan.minimum, maximum: fan.maximum).rounded()
+            let target = fullSpeed ? fan.maximum : curve.rpm(temperature: temperature, minimum: fan.minimum, maximum: fan.maximum).rounded()
             // This sample can only describe the response to a previously accepted command.
             if let previous = commandedRPM[fan.id],
                abs(fan.actual - previous) <= max(300, previous * 0.2) {
@@ -133,7 +139,7 @@ final class FanEngine {
             commandedRPM[fan.id] = target
         }
         snapshot = try hardware.sample(requiredKeys: keys)
-        snapshot?.active = true; message = "正在按 CPU 核心最高温度调速"; snapshot?.message = message
+        snapshot?.active = true; message = fullSpeed ? "已下发各风扇最高转速" : "正在按 CPU 核心最高温度调速"; snapshot?.message = message
     }
     func stop(reason: String) {
         if active { Logger(subsystem: "local.tango.macbglive", category: "FanControl").notice("控速回退：\(reason, privacy: .public)") }

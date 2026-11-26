@@ -2,6 +2,7 @@ import AppKit
 
 @MainActor final class FanSettingsView: NSView {
     private let manager: FanControlManager
+    private let speed = NSButton()
     private let toggle = NSSwitch()
     private let showMenu = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     private let showBar = NSButton(checkboxWithTitle: "", target: nil, action: nil)
@@ -23,7 +24,9 @@ import AppKit
         toggle.target = self; toggle.action = #selector(toggleControl)
         toggle.setAccessibilityLabel(AppLanguage.english ? "Temperature-based fan control" : "按温度控制风扇")
         toggle.identifier = NSUserInterfaceItemIdentifier("fans.enabled")
-        let switchRow = NSStackView(views: [NSTextField(labelWithString: AppLanguage.english ? "Temperature control" : "启用温度调速"), toggle])
+        speed.target = self; speed.action = #selector(changeSpeed); speed.bezelStyle = .rounded
+        speed.identifier = NSUserInterfaceItemIdentifier("fans.fullSpeed")
+        let switchRow = NSStackView(views: [NSTextField(labelWithString: AppLanguage.english ? "Fan control" : "启用风扇控制"), toggle, speed])
         switchRow.spacing = 16
         showMenu.title = AppLanguage.english ? "Show in Tactora menu" : "在方寸菜单中显示"
         showBar.title = AppLanguage.english ? "Show in menu bar" : "在系统菜单栏显示"
@@ -77,16 +80,18 @@ import AppKit
         if trendWindow?.isVisible == true { trendWindow?.contentView?.needsDisplay = true }
         showMenu.state = manager.showInMenu ? .on : .off
         showBar.state = manager.showInMenuBar ? .on : .off
+        speed.title = manager.speedActionTitle
         toggle.state = manager.enabled ? .on : .off
         onToggle?(manager.enabled)
         status.stringValue = (manager.enabled && !manager.active ? "已开启，当前未接管（将持续自动重连，也可点“重新连接”立即重试）：\n" : "") + manager.message
         if let snapshot = manager.snapshot, let hottest = snapshot.maximumTemperature {
             temperature.stringValue = String(format: "%.1f °C", hottest)
             readings.stringValue = "\(snapshot.chip) · \(snapshot.temperatures.count) 个核心温度传感器\n" + snapshot.fans.map {
-                "风扇 \($0.id + 1)   \(Int($0.actual)) RPM   ·   范围 \(Int($0.minimum))–\(Int($0.maximum)) RPM"
+                "风扇 \($0.id + 1)   \(Int($0.actual)) RPM   ·   目标 \(Int($0.target)) RPM   ·   范围 \(Int($0.minimum))–\(Int($0.maximum)) RPM"
             }.joined(separator: "\n")
         } else { temperature.stringValue = "— °C"; readings.stringValue = "尚无可用的核心温度和风扇数据" }
     }
+    @objc private func changeSpeed() { manager.toggleFullSpeed() }
     @objc private func changeWarnings() { manager.setWarnings(warnings.state == .on) }
     @objc private func showTrend() {
         if trendWindow == nil {

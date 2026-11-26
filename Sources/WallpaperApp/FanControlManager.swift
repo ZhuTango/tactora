@@ -34,6 +34,31 @@ struct FanConnectionRecovery {
     }
 }
 
+/// A blocked UI must not starve the hardware lease. Only one heartbeat may be outstanding.
+final class FanHeartbeat {
+    private let timer: DispatchSourceTimer
+    init(send: @escaping (@escaping () -> Void) -> Void, timedOut: @escaping () -> Void) {
+        let queue = DispatchQueue(label: "local.tango.fan-heartbeat", qos: .userInitiated)
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        let ready = DispatchSemaphore(value: 1)
+        var sentAt = DispatchTime.now()
+        var expired = false
+        timer.setEventHandler {
+            guard !expired else { return }
+            if ready.wait(timeout: .now()) == .success {
+                sentAt = .now()
+                send { ready.signal() }
+            } else if DispatchTime.now() >= sentAt + FanConnectionRecovery.configurationTimeout {
+                expired = true
+                timedOut()
+            }
+        }
+        timer.schedule(deadline: .now(), repeating: .seconds(2))
+        timer.resume()
+    }
+    deinit { timer.cancel() }
+}
+
 @MainActor final class FanControlManager {
     private static let log = Logger(subsystem: "local.tango.macbglive", category: "FanConnection")
     private static let registrationKey = "fans.helperRegisteredBuild.v1"
@@ -44,12 +69,24 @@ struct FanConnectionRecovery {
     private var configureTimeout: Task<Void, Never>?
     private var sleeping = false
     private let defaults: UserDefaults
+    private let competing: () -> Bool
     private let serviceEnabled: () -> Bool
     private let now: () -> Date
     private var connection: NSXPCConnection?
     private var timer: Timer?
-    private var inFlight = false
-    private var heartbeatStarted: Date?
+    private var heartbeat: FanHeartbeat?
+    private(set) var fullSpeed = false
+    var speedActionTitle: String {
+        if fullSpeed { return AppLanguage.english ? "Resume fan curve" : "恢复温度曲线" }
+        return AppLanguage.english ? "Full speed" : "风扇全速"
+    }
+    func toggleFullSpeed() {
+        if !fullSpeed && competing() {
+            message = "Macs Fan Control 正在运行，请先恢复自动模式并退出它。"; changed(); return
+        }
+        fullSpeed.toggle()
+        setEnabled(true)
+    }
     private var generation = 0
     private var observers: [NSObjectProtocol] = []
     private var requested = false
@@ -128,9 +165,11 @@ struct FanConnectionRecovery {
         return value.valid ? value : FanCurve()
     }
     static var service: SMAppService { .daemon(plistName: FanHelperIdentity.plist) }
-    init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, serviceEnabled: @escaping () -> Bool = {
+    init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, competing: @escaping () -> Bool = {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.crystalidea.macsfancontrol").isEmpty
+    }, serviceEnabled: @escaping () -> Bool = {
         SMAppService.daemon(plistName: FanHelperIdentity.plist).status == .enabled
-    }) { self.defaults = defaults; self.now = now; self.serviceEnabled = serviceEnabled }
+    }) { self.defaults = defaults; self.now = now; self.competing = competing; self.serviceEnabled = serviceEnabled }
     func start() {
         guard timer == nil else { return }
         timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -157,7 +196,7 @@ struct FanConnectionRecovery {
         // The helper also independently releases ownership on sleep and lease expiry.
         generation += 1
         configureTimeout?.cancel(); configureTimeout = nil
-        configuring = false; inFlight = false; heartbeatStarted = nil; active = false
+        configuring = false; heartbeat = nil; active = false
         let token = generation
         proxy()?.configure(false, low: curve.low, high: curve.high) { [weak self] ok, _ in
             Task { @MainActor in
@@ -168,15 +207,15 @@ struct FanConnectionRecovery {
         changed()
     }
     func setEnabled(_ value: Bool) {
-        generation += 1; configuring = false; inFlight = false; heartbeatStarted = nil
+        generation += 1; configuring = false; heartbeat = nil
         recovery.reset()
-        if !value { warning = FanWarningState(); warningPanel?.orderOut(nil) }
+        if !value { fullSpeed = false; warning = FanWarningState(); warningPanel?.orderOut(nil) }
         requested = value
         preserveControlStatus = true
         ToolFeature.fans.setEnabled(value, in: defaults)
         if value { connectAndConfigure() }
         else {
-            generation += 1; inFlight = false; heartbeatStarted = nil
+            generation += 1; heartbeat = nil
             guard let proxy = proxy() else { active = false; message = "已关闭；辅助服务失联时会在 6 秒租约超时后尝试恢复系统控制。"; changed(); return }
             let token = generation
             proxy.configure(false, low: curve.low, high: curve.high) { [weak self] ok, status in Task { @MainActor in
@@ -227,10 +266,12 @@ struct FanConnectionRecovery {
         guard requested || enabled else { return }
         guard !registrationUpdating, !configuring, !sleeping else { return }
         recovery.scheduleRetry(after: now())
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.crystalidea.macsfancontrol").isEmpty else {
+        guard !competing() else {
+            if connection != nil { disconnect() }
             message = "Macs Fan Control 正在运行，请先恢复自动模式并退出它。"; changed(); return
         }
         guard serviceEnabled() else {
+            if connection != nil { disconnect() }
             message = Self.service.status == .requiresApproval ? "等待系统批准风扇辅助服务。" : "请先点击“授权辅助服务”，再开启温控。"
             changed(); return
         }
@@ -249,7 +290,7 @@ struct FanConnectionRecovery {
                 connection = candidate; candidate.resume()
             }
             configureTimeout?.cancel()
-            generation += 1; inFlight = false; heartbeatStarted = nil
+            generation += 1; heartbeat = nil
             configuring = true
             message = "正在连接风扇辅助服务…"; changed()
             let token = generation
@@ -260,14 +301,33 @@ struct FanConnectionRecovery {
                 Self.log.notice("配置请求超时，重新建立温控连接")
                 self.disconnect(); self.message = "辅助服务响应超时，等待自动重连。"; self.changed()
             }
-            proxy()?.configure(true, low: curve.low, high: curve.high) { [weak self] ok, status in Task { @MainActor in
+            guard let remote = proxy() else { disconnect(); return }
+            let configured: (Bool, String) -> Void = { [weak self] ok, status in Task { @MainActor in
                 guard let self, token == self.generation else { return }
                 self.configureTimeout?.cancel(); self.configureTimeout = nil
                 self.configuring = false; self.active = ok
-                if ok { self.recovery.reset() }
+                if ok { self.recovery.reset() } else { self.heartbeat = nil }
                 self.recovery.deferRetry(after: self.now())
                 self.message = status; self.changed()
             } }
+            if fullSpeed { remote.configureFullSpeed(low: curve.low, high: curve.high, reply: configured) }
+            else { remote.configure(true, low: curve.low, high: curve.high, reply: configured) }
+            heartbeat = FanHeartbeat(send: { [weak self] done in
+                remote.heartbeat { data, status in
+                    done()
+                    Task { @MainActor in
+                        guard let self, self.generation == token, !self.configuring else { return }
+                        if let data, let value = try? JSONDecoder().decode(FanSnapshot.self, from: data) {
+                            self.snapshot = value; self.active = value.active
+                        }
+                        self.message = status; self.changed()
+                    }
+                }
+            }, timedOut: { [weak self] in Task { @MainActor in
+                guard let self, self.generation == token else { return }
+                Self.log.notice("心跳回复超时，重新建立温控连接")
+                self.disconnect(); self.message = "辅助服务心跳超时，正在重新连接。"; self.changed()
+            } })
         } catch { message = error.localizedDescription; changed() }
     }
     private func proxy() -> FanHelperProtocol? {
@@ -285,24 +345,6 @@ struct FanConnectionRecovery {
         if enabled, !active, !configuring, !registrationUpdating, !sleeping,
            recovery.canAttempt(at: now()) {
             connectAndConfigure()
-        }
-        // The helper owns the six-second hardware lease. A delayed XPC reply gets
-        // a separate transport deadline before the client tears down the connection.
-        if let started = heartbeatStarted, time.timeIntervalSince(started) >= FanConnectionRecovery.configurationTimeout {
-            Self.log.notice("心跳回复超时，重新建立温控连接")
-            disconnect()
-            message = "辅助服务心跳超时，正在重新连接。"; changed()
-        }
-        if connection != nil, !configuring, !inFlight {
-            inFlight = true; heartbeatStarted = now(); let token = generation
-            proxy()?.heartbeat { [weak self] data, status in Task { @MainActor in
-                guard let self, token == self.generation else { return }
-                self.inFlight = false; self.heartbeatStarted = nil
-                if let data, let value = try? JSONDecoder().decode(FanSnapshot.self, from: data) {
-                    self.snapshot = value; self.active = value.active
-                }
-                self.message = status; self.changed()
-            } }
         }
         guard (enabled || warningsEnabled || showInMenuBar || menuVisible || shouldMonitor?() == true), !reading else { return }
         reading = true
@@ -329,7 +371,7 @@ struct FanConnectionRecovery {
         configureTimeout?.cancel(); configureTimeout = nil
         generation += 1
         let old = connection; connection = nil; old?.invalidate()
-        inFlight = false; heartbeatStarted = nil; configuring = false; active = false
+        heartbeat = nil; configuring = false; active = false
         recovery.deferRetry(after: now())
     }
     private func changed() { onChange?(); onTelemetryChange?() }

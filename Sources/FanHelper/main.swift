@@ -54,10 +54,16 @@ import SystemConfiguration
         }
     }
     nonisolated func configure(_ enabled: Bool, low: Double, high: Double, reply: @escaping (Bool, String) -> Void) {
+        configure(enabled, fullSpeed: false, low: low, high: high, reply: reply)
+    }
+    nonisolated func configureFullSpeed(low: Double, high: Double, reply: @escaping (Bool, String) -> Void) {
+        configure(true, fullSpeed: true, low: low, high: high, reply: reply)
+    }
+    private nonisolated func configure(_ enabled: Bool, fullSpeed: Bool, low: Double, high: Double, reply: @escaping (Bool, String) -> Void) {
         Task { @MainActor in
             if !enabled { self.engine.stop(reason: "温控已关闭"); reply(!self.engine.recoveryPending, self.engine.message); return }
             guard Self.thermalOK, !Self.competing else { reply(false, "请先退出其他控速软件，并等待系统热压力恢复正常。"); return }
-            do { try self.engine.enable(curve: FanCurve(low: low, high: high), now: Self.now); reply(true, self.engine.message) }
+            do { try self.engine.enable(curve: FanCurve(low: low, high: high), fullSpeed: fullSpeed, now: Self.now); reply(true, self.engine.message) }
             catch { reply(false, error.localizedDescription + " · " + self.engine.message) }
         }
     }

@@ -179,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if menu === self.menu { fanControl.menuVisible = false }
     }
     private func updateFanMenuReading() {
+        menu.items.first { $0.identifier?.rawValue == "fans.menu-speed" }?.title = fanControl.speedActionTitle
         menu.items.first { $0.identifier?.rawValue == "fans.menu-reading" }?.title = fanControl.menuTitle
         #if arch(arm64)
         if fanControl.showInMenuBar {
@@ -201,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #endif
     }
+    @objc private func toggleFanSpeed() { fanControl.toggleFullSpeed() }
     @objc private func showFanSettings() {
         showClipboardSettings(); clipboardSettings?.selectSection("fans")
     }
@@ -305,6 +307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if arch(arm64)
         if fanControl.showInMenu {
         let fanEntry = add(fanControl.menuTitle, to: self.menu, action: #selector(showFanSettings))
+        let speedAction = add(fanControl.speedActionTitle, to: self.menu, action: #selector(toggleFanSpeed))
+        speedAction.identifier = NSUserInterfaceItemIdentifier("fans.menu-speed")
         fanEntry.identifier = NSUserInterfaceItemIdentifier("fans.menu-reading")
         self.menu.addItem(.separator())
         fanEntry.toolTip = AppLanguage.english ? "CPU hottest core · actual fan speeds in fan order. Click for fan settings." : "CPU 核心最高温度 · 按风扇顺序显示实际转速，点击打开温控设置。"

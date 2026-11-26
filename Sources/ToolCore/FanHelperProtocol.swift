@@ -4,6 +4,7 @@ import CryptoKit
 
 @objc protocol FanHelperProtocol {
     func configure(_ enabled: Bool, low: Double, high: Double, reply: @escaping (Bool, String) -> Void)
+    func configureFullSpeed(low: Double, high: Double, reply: @escaping (Bool, String) -> Void)
     func heartbeat(reply: @escaping (Data?, String) -> Void)
 }
 enum FanHelperIdentity {

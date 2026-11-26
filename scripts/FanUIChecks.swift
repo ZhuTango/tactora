@@ -6,13 +6,13 @@ import AppKit
   defaults.removePersistentDomain(forName: "tactora-fan-ui-checks")
   defer { defaults.removePersistentDomain(forName: "tactora-fan-ui-checks") }
   var clockOffset: TimeInterval = 0
-  let manager = FanControlManager(defaults: defaults, now: { Date().addingTimeInterval(clockOffset) }, serviceEnabled: { false })
+  let manager = FanControlManager(defaults: defaults, now: { Date().addingTimeInterval(clockOffset) }, competing: { false }, serviceEnabled: { false })
   precondition(manager.showInMenu && !manager.showInMenuBar && !manager.warningsEnabled)
   manager.setWarnings(true)
   precondition(manager.warningsEnabled && !manager.enabled)
   manager.setWarnings(false)
   manager.setDisplay(menu: false, menuBar: true)
-  let restored = FanControlManager(defaults: defaults, serviceEnabled: { false })
+  let restored = FanControlManager(defaults: defaults, competing: { false }, serviceEnabled: { false })
   precondition(!restored.showInMenu && restored.showInMenuBar && !restored.enabled)
   manager.setDisplay(menu: true, menuBar: false)
   manager.setEnabled(true)
@@ -28,7 +28,7 @@ import AppKit
   clockOffset = 0
   manager.setWarnings(false)
   precondition(manager.enabled, "Polling must not erase the requested setting")
-  let intentRestored = FanControlManager(defaults: defaults, serviceEnabled: { false })
+  let intentRestored = FanControlManager(defaults: defaults, competing: { false }, serviceEnabled: { false })
   precondition(intentRestored.enabled && !intentRestored.active, "Restart retains intent, not runtime state")
   manager.setEnabled(false)
   let recoveryMessage = manager.message
@@ -44,6 +44,12 @@ import AppKit
   let controls = all(view)
   let toggle = controls.first { $0.identifier?.rawValue == "fans.enabled" } as! NSSwitch
   precondition(toggle.state == .off)
+  let speed = controls.first { $0.identifier?.rawValue == "fans.fullSpeed" } as! NSButton
+  speed.performClick(nil)
+  precondition(manager.enabled && manager.fullSpeed && !manager.active)
+  speed.performClick(nil)
+  precondition(manager.enabled && !manager.fullSpeed)
+  manager.setEnabled(false)
   let low = controls.first { $0.identifier?.rawValue == "fans.low" } as! NSTextField
   let high = controls.first { $0.identifier?.rawValue == "fans.high" } as! NSTextField
   low.stringValue = "80"; high.stringValue = "85"
