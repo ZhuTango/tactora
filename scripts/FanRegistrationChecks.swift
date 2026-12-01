@@ -1,6 +1,20 @@
 import AppKit
+import ServiceManagement
 @main struct FanRegistrationChecks {
  @MainActor static func main() async throws {
+  let requestSent = DispatchSemaphore(value: 0)
+  var droppedReply: FanHeartbeat? = FanHeartbeat(send: { _ in requestSent.signal() }, timedOut: {})
+  withExtendedLifetime(droppedReply) {
+   precondition(requestSent.wait(timeout: .now() + 4) == .success)
+  }
+  droppedReply = nil // Simulate disconnect while the helper has dropped its reply.
+  let didTimeOut = DispatchSemaphore(value: 0)
+  var unanswered: FanHeartbeat? = FanHeartbeat(send: { _ in }, timedOut: { didTimeOut.signal() })
+  withExtendedLifetime(unanswered) {
+   precondition(didTimeOut.wait(timeout: .now() + FanEngine.leaseDuration + 1) == .success,
+                "Missing reply must trigger connection recovery")
+  }
+  unanswered = nil
   let repeats = DispatchSemaphore(value: 0)
   let heartbeat = FanHeartbeat(send: { done in repeats.signal(); done() }, timedOut: { preconditionFailure() })
   withExtendedLifetime(heartbeat) {
@@ -23,7 +37,7 @@ import AppKit
   defaults.removePersistentDomain(forName: suite)
   defer { defaults.removePersistentDomain(forName: suite) }
   var now = start, probes = 0
-  let manager = FanControlManager(defaults: defaults, now: { now }, competing: { false }, serviceEnabled: { probes += 1; return false })
+  let manager = FanControlManager(defaults: defaults, now: { now }, competing: { false }, readSnapshot: { throw FanControlError(message: "fixture") }, serviceEnabled: { probes += 1; return false })
   manager.setEnabled(true)
   precondition(probes == 1 && manager.enabled && !manager.active)
   for delay: TimeInterval in [2, 4, 8, 10, 10, 10, 10, 10] {
@@ -53,32 +67,13 @@ import AppKit
   otherController.setEnabled(false)
   otherController.toggleFullSpeed()
   precondition(!otherController.fullSpeed && !otherController.enabled && !otherController.active)
-  var events: [String] = []
-  func refresh(_ previous: String?, fail: Bool = false) async throws {
-   try await refreshFanHelperRegistration(previous: previous, current: "102", unregister: {
-    events.append("unregister")
-    if fail { throw FanControlError(message: "unregister failed") }
-   }, register: { events.append("register") }, save: { events.append("save") })
+  var registrations = 0
+  for status: SMAppService.Status in [.enabled, .requiresApproval] {
+   try registerFanHelperIfNeeded(status: status) { registrations += 1 }
   }
-  try await refresh("102"); precondition(events.isEmpty)
-  try await refresh("100"); precondition(events == ["unregister", "register", "save"])
-  events = []; try await refresh(nil); precondition(events == ["unregister", "register", "save"])
-  events = []
-  do { try await refresh("100", fail: true); preconditionFailure("must fail") } catch {}
-  precondition(events == ["unregister"], "Failed refresh must not record success")
-  events = []
-  do {
-   try await refreshFanHelperRegistration(previous: "100", current: "103", unregister: { events.append("unregister") },
-    register: { events.append("register"); throw FanControlError(message: "register failed") }, save: { events.append("save") })
-   preconditionFailure("must fail")
-  } catch {}
-  precondition(events == ["unregister", "register"], "Failed registration must be retryable")
-  var attempts = 0, saved = false
-  try await refreshFanHelperRegistration(previous: "106", current: "107", unregister: {}, register: {
-   attempts += 1
-   if attempts < 3 { throw NSError(domain: "SMAppServiceErrorDomain", code: 1) }
-  }, save: { saved = true })
-  precondition(attempts == 3 && saved, "Retry transient registration failure after unregister")
-  print("Fan helper build refresh, legacy registration and failure checks passed")
+  precondition(registrations == 0, "Keep existing registrations and pending approval across app builds")
+  try registerFanHelperIfNeeded(status: .notRegistered) { registrations += 1 }
+  precondition(registrations == 1)
+  print("Fan heartbeat, reconnect and registration checks passed")
  }
 }

@@ -143,10 +143,12 @@ final class KeyboardManager {
         guard timer == nil else { return }
         controller.setEnabled(ToolFeature.keyboard.isEnabled())
         // Low-cost inventory reconciliation; no keystroke collection or per-key work.
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        let inventoryTimer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.controller.refresh() }
         }
-        timer?.tolerance = 0.5
+        inventoryTimer.tolerance = 0.5
+        RunLoop.main.add(inventoryTimer, forMode: .common)
+        timer = inventoryTimer
         let workspace = NSWorkspace.shared.notificationCenter
         observe(workspace, NSWorkspace.willSleepNotification, paused: true, reason: "sleep")
         observe(workspace, NSWorkspace.didWakeNotification, paused: false, reason: "sleep")

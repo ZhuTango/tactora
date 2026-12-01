@@ -34,6 +34,7 @@ final class ScreenshotSession: NSWindowController, NSWindowDelegate {
     private var completed = false
     private var encodedURL: URL?
     private var savedURL: URL?
+    private var exporting = false
     private var copiedResult = false
     private var resultView: ScreenshotRecordingResultView?
     private let progress = NSProgressIndicator()
@@ -384,6 +385,7 @@ final class ScreenshotSession: NSWindowController, NSWindowDelegate {
         } catch { resultView?.showStatus(error.localizedDescription) }
     }
     private func requestClose() {
+        guard !exporting else { return }
         guard encodedURL != nil, savedURL == nil, !copiedResult, let window else { cancel(); return }
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
@@ -396,7 +398,7 @@ final class ScreenshotSession: NSWindowController, NSWindowDelegate {
         }
     }
     private func saveRecording() {
-        guard let window, let url = encodedURL, window.attachedSheet == nil else { return }
+        guard !exporting, let window, let url = encodedURL, window.attachedSheet == nil else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [mode == .gif ? .gif : .mpeg4Movie]
         let formatter = DateFormatter()
@@ -404,12 +406,21 @@ final class ScreenshotSession: NSWindowController, NSWindowDelegate {
         panel.nameFieldStringValue = "Tactora-\(formatter.string(from: Date())).\(url.pathExtension)"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let destination = panel.url else { return }
-            do {
-                // An atomic write preserves an existing destination if exporting fails.
-                try Data(contentsOf: url, options: .mappedIfSafe).write(to: destination, options: .atomic)
-                self.savedURL = destination
-                self.resultView?.showSaved(destination)
-            } catch { self.resultView?.showStatus("保存失败，可重试。\(error.localizedDescription)") }
+            self.exporting = true
+            self.resultView?.showStatus("正在保存…")
+            Task {
+                defer {
+                    self.exporting = false
+                    if self.cancelled { self.cleanup() }
+                }
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try RecordingExport.copy(from: url, to: destination)
+                    }.value
+                    self.savedURL = destination
+                    self.resultView?.showSaved(destination)
+                } catch { self.resultView?.showStatus("保存失败，可重试。\(error.localizedDescription)") }
+            }
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { requestClose(); return false }
@@ -420,7 +431,7 @@ final class ScreenshotSession: NSWindowController, NSWindowDelegate {
         window?.orderOut(nil)
         scrollPreview?.panel.orderOut(nil)
         border?.orderOut(nil)
-        guard !preparing, !finishing else { return }
+        guard !preparing, !finishing, !exporting else { return }
         Task { [self] in
             if !ending { ending = true; try? await engine.stop(cancel: true) }
             cleanup()

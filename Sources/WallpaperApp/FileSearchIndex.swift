@@ -48,7 +48,7 @@ final class FileSearchIndex: @unchecked Sendable {
         let initial = stateValue.roots
         worker.async { [weak self] in
             guard let self else { return }
-            if let data = try? Data(contentsOf: self.cacheURL), data.count < 100_000_000,
+            if let data = try? BoundedFileReader.read(self.cacheURL, maximumBytes: 99_999_999),
                let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.version == 1, saved.roots == initial, (saved.exclusions ?? []) == initialExclusions,
                saved.files.count <= FileSearchScanner.capacity {
                 self.files = Dictionary(saved.files.filter { file in initial.contains { FileSearchScanner.contains(file.path, in: $0) } }.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })

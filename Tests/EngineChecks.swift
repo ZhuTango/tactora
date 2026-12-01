@@ -109,7 +109,7 @@ final class EngineChecks {
             try? FileManager.default.removeItem(at: directory)
             try? FileManager.default.removeItem(at: video)
         }
-        let controller = try WallpaperController(store: store, automaticallyPauseWhenOccluded: false)
+        let controller = WallpaperController(store: store, automaticallyPauseWhenOccluded: false)
         var restoredController: WallpaperController?
         var operationError: Error?
         var applied = false
@@ -129,7 +129,7 @@ final class EngineChecks {
             independentAndSaved = controller.configurations[targets[0].id]?.kind == .photo
                 && (targets.count < 2 || controller.isPlaying(targets[1].id))
             controller.shutdown()
-            restoredController = try WallpaperController(store: store, automaticallyPauseWhenOccluded: false)
+            restoredController = WallpaperController(store: store, automaticallyPauseWhenOccluded: false)
             await restoredController!.refreshDisplays()
             independentAndSaved = independentAndSaved
                 && restoredController!.configurations[targets[0].id]?.url == url
@@ -173,7 +173,7 @@ final class EngineChecks {
             try? FileManager.default.removeItem(at: videoB)
             try? FileManager.default.removeItem(at: directory)
         }
-        let controller = try WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
+        let controller = WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
         defer { controller.shutdown() }
         await controller.refreshDisplays()
         try await controller.select(videoA, kind: .video, for: first.id)
@@ -216,7 +216,7 @@ final class EngineChecks {
         checkNil(a.player)
         checkEqual(try store.load()[first.id]?.stopped, true)
         controller.shutdown()
-        let restored = try WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
+        let restored = WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
         defer { restored.shutdown() }
         await restored.refreshDisplays()
         checkEqual(restored.configurations[first.id]?.url, videoA)
@@ -246,7 +246,7 @@ final class EngineChecks {
         var records = try store.load()
         records[second.id] = DisplayConfiguration(name: "Missing", path: "/missing/video.mov", kind: .video, stopped: false)
         try store.save(records)
-        let partial = try WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
+        let partial = WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
         defer { partial.shutdown() }
         await partial.refreshDisplays()
         check(partial.isPlaying(first.id))

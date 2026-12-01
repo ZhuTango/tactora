@@ -3,6 +3,10 @@ import Foundation
 @main
 struct Checks {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--wallpaper-recovery-only") {
+            try await checkWallpaperStartupRecovery()
+            return
+        }
         if CommandLine.arguments.contains("--feature-disable-only") {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -10,7 +14,7 @@ struct Checks {
             let records = ["offline": DisplayConfiguration(name: "Offline", path: "/missing.mp4", kind: .video, stopped: false)]
             try store.save(records)
             var discoveries = 0
-            let controller = try WallpaperController(store: store, connected: { discoveries += 1; return [] })
+            let controller = WallpaperController(store: store, connected: { discoveries += 1; return [] })
             controller.setFeatureEnabled(false)
             await controller.refreshDisplays()
             precondition(discoveries == 0 && controller.groups.isEmpty && !controller.featureEnabled)
@@ -110,7 +114,7 @@ func checkGlobalWallpaperPreferences() async throws {
     let records = ["home": DisplayConfiguration(name: "Home", path: "/home.mp4", kind: .video, stopped: true),
                    "office": DisplayConfiguration(name: "Office", path: "/office.jpg", kind: .photo, stopped: false)]
     try store.save(records)
-    let controller = try WallpaperController(store: store, connected: { [] })
+    let controller = WallpaperController(store: store, connected: { [] })
     try await controller.setGlobalOptions(quality: .balanced, loopMode: .seamless)
     let saved = try store.load()
     precondition(saved.count == 2)

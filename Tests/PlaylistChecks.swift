@@ -17,7 +17,7 @@ func checkPlaylist() async throws {
     let video = try await EngineChecks().makeVideo()
     let store = DisplayConfigurationStore(url: root.appendingPathComponent("config.json"))
     var attached = [target]
-    let controller = try WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
+    let controller = WallpaperController(store: store, automaticallyPauseWhenOccluded: false, connected: { attached })
     defer {
         controller.shutdown()
         try? workspace.setDesktopImageURL(original, for: target.screen, options: options)
@@ -39,7 +39,7 @@ func checkPlaylist() async throws {
     check(controller.groups.isEmpty, "Photo must release video playback")
     let saved = try store.load()
     checkEqual(saved, controller.configurations)
-    let restored = try WallpaperController(store: store, connected: { attached })
+    let restored = WallpaperController(store: store, connected: { attached })
     checkEqual(restored.configurations, saved)
     restored.shutdown()
     try await controller.setStopped(true, for: target.id)

@@ -39,6 +39,7 @@ func checkClipboard() throws {
     text("Hello 世界")
     checkEqual(store.entries.count, 2)
     let id = try unwrap(store.entries.first?.id)
+    pasteboard.clearContents()
     try store.copy(id)
     checkEqual(pasteboard.string(forType: .string), "Hello 世界")
     store.poll()
@@ -98,6 +99,34 @@ func checkClipboard() throws {
     checkNotNil(store.thumbnail(for: image))
     try store.copy(image.id)
     checkEqual(pasteboard.data(forType: .png), png)
+    let oversized = try FileHandle(forWritingTo: cachedURL)
+    try oversized.truncate(atOffset: UInt64(ClipboardStore.maximumImageBytes + 1))
+    try oversized.close()
+    let oldChange = pasteboard.changeCount
+    do { try store.copy(image.id); fail("Oversized cache must not copy") } catch {}
+    checkEqual(pasteboard.changeCount, oldChange)
+    try png.write(to: cachedURL)
+
+    let richType = NSPasteboard.PasteboardType("checks.rich")
+    let firstItem = NSPasteboardItem()
+    firstItem.setData(png, forType: richType)
+    firstItem.setString("first", forType: .string)
+    let secondItem = NSPasteboardItem()
+    secondItem.setString("second", forType: .string)
+    pasteboard.clearContents()
+    check(pasteboard.writeObjects([firstItem, secondItem]))
+    do { try store.replacePasteboardContents { false }; fail("Failed write must report an error") } catch {}
+    checkEqual(pasteboard.pasteboardItems?.map { $0.string(forType: .string) }, ["first", "second"])
+    checkEqual(pasteboard.pasteboardItems?.first?.data(forType: richType), png)
+    do {
+        try store.replacePasteboardContents {
+            pasteboard.clearContents()
+            pasteboard.setString("new owner", forType: .string)
+            return false
+        }
+        fail("Ownership loss must report an error")
+    } catch {}
+    checkEqual(pasteboard.string(forType: .string), "new owner")
     let before = store.entries.count
     pasteboard.clearContents(); pasteboard.setData(png, forType: .png); store.poll()
     checkEqual(store.entries.count, before)

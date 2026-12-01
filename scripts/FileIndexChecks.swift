@@ -12,6 +12,11 @@ import AppKit
         let first = scope.appendingPathComponent("first.txt")
         try Data("test".utf8).write(to: first)
         let cache = root.appendingPathComponent("cache.json")
+        // A sparse oversized cache must be discarded before decoding. The real root is still indexed.
+        try Data().write(to: cache)
+        let oversized = try FileHandle(forWritingTo: cache)
+        try oversized.truncate(atOffset: 1_000_000_000)
+        try oversized.close()
         let index = FileSearchIndex(defaults: defaults, cacheURL: cache, roots: [scope.path])
         func results(_ query: String) async -> [IndexedFile] {
             await withCheckedContinuation { continuation in index.search(query) { files, _ in continuation.resume(returning: files) } }

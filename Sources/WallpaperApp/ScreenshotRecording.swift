@@ -198,3 +198,18 @@ struct ScreenshotFrameBuffer {
     }
     mutating func clear() { frames.removeAll(keepingCapacity: true); bytes = 0 }
 }
+
+/// Stage the copy on the destination volume so a failed export preserves any existing recording.
+enum RecordingExport {
+    static func copy(from source: URL, to destination: URL) throws {
+        let manager = FileManager.default
+        let directory = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                        appropriateFor: destination, create: true)
+        defer { try? manager.removeItem(at: directory) }
+        let staged = directory.appendingPathComponent("recording")
+        try manager.copyItem(at: source, to: staged)
+        guard rename(staged.path, destination.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+}

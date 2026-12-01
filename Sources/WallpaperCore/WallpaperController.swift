@@ -15,7 +15,8 @@ final class WallpaperController {
     private let cache: VideoCache
     private var automaticallyPauseWhenOccluded: Bool
     private(set) var preparing: Set<String> = []
-    private(set) var configurations: [String: DisplayConfiguration]
+    private(set) var configurationError: Error?
+    private(set) var configurations: [String: DisplayConfiguration] = [:]
     private(set) var displays: [DisplayTarget] = []
     private(set) var groups: [String: WallpaperEngine] = [:]
     private(set) var errors: [String: String] = [:]
@@ -30,12 +31,29 @@ final class WallpaperController {
 
     init(store: DisplayConfigurationStore = .applicationStore,
          cache: VideoCache = .shared, automaticallyPauseWhenOccluded: Bool = true,
-         connected: @escaping @MainActor () -> [DisplayTarget] = { DisplayTarget.connected() }) throws {
+         legacyDefaults: UserDefaults? = nil,
+         connected: @escaping @MainActor () -> [DisplayTarget] = { DisplayTarget.connected() }) {
         self.store = store
         self.cache = cache
         self.automaticallyPauseWhenOccluded = automaticallyPauseWhenOccluded
         self.connected = connected
-        configurations = try store.load()
+        loadConfiguration(legacyDefaults: legacyDefaults)
+    }
+
+    func loadConfiguration(legacyDefaults: UserDefaults?) {
+        do {
+            configurations = try store.load()
+            if let legacyDefaults { try migrateLegacy(defaults: legacyDefaults) }
+            configurationError = nil
+        } catch {
+            configurationError = error
+        }
+        onChange?()
+    }
+
+    private func save(_ next: [String: DisplayConfiguration]) throws {
+        if let configurationError { throw configurationError }
+        try store.save(next)
     }
 
     // Import the old all-screen video only once, after an atomic save succeeds.
@@ -54,7 +72,7 @@ final class WallpaperController {
     }
 
     func refreshDisplays() async {
-        guard featureEnabled, !terminated, !Task.isCancelled else { return }
+        guard configurationError == nil, featureEnabled, !terminated, !Task.isCancelled else { return }
         let previousIDs = Set(displays.map(\.id))
         displays = connected()
         for display in displays where !previousIDs.contains(display.id) {
@@ -70,6 +88,7 @@ final class WallpaperController {
     func select(_ url: URL, kind: DisplayConfiguration.Kind, for id: String,
                 playlist: [WallpaperItem]? = nil, interval: TimeInterval? = nil, index: Int = 0,
                 rotationEnabled: Bool = true) async throws {
+        if let configurationError { throw configurationError }
         let previous = configurations[id]
         if kind == .video { try await WallpaperEngine.validateVideo(url) }
         else { try WallpaperEngine.validatePhoto(url) }
@@ -89,12 +108,12 @@ final class WallpaperController {
             let original = workspace.desktopImageURL(for: display.screen)
             let options = workspace.desktopImageOptions(for: display.screen)
             try WallpaperEngine(screens: [display.screen]).setPhoto(url)
-            do { try store.save(next) }
+            do { try save(next) }
             catch {
                 if let original { try? workspace.setDesktopImageURL(original, for: display.screen, options: options ?? [:]) }
                 throw error
             }
-        } else { try store.save(next) }
+        } else { try save(next) }
         configurations = next
         errors.removeValue(forKey: id)
         displays = connected()
@@ -107,7 +126,7 @@ final class WallpaperController {
         for key in next.keys where (id == nil || key == id) && (next[key]?.kind == .video || next[key]?.playlist != nil) {
             next[key]?.stopped = stopped
         }
-        try store.save(next)
+        try save(next)
         configurations = next
         if !stopped {
             for (key, config) in next where (id == nil || key == id) && config.kind == .video && errors[key] != nil {
@@ -121,7 +140,7 @@ final class WallpaperController {
     func removeConfiguration(for id: String) async throws {
         var next = configurations
         next.removeValue(forKey: id)
-        try store.save(next)
+        try save(next)
         configurations = next
         errors.removeValue(forKey: id)
         await rebuildPlayback()
@@ -185,7 +204,7 @@ final class WallpaperController {
         if let enabled { config.rotationEnabled = enabled }
         var next = configurations
         next[id] = config
-        try store.save(next)
+        try save(next)
         configurations = next
         deadlines[id] = nil
         scheduleRotation()
@@ -257,7 +276,7 @@ final class WallpaperController {
             if let quality { next[id]?.quality = quality }
             if let loopMode { next[id]?.loopMode = loopMode }
         }
-        try store.save(next)
+        try save(next)
         configurations = next
         if let quality { UserDefaults.standard.set(quality.rawValue, forKey: "wallpaperQuality") }
         if let loopMode { UserDefaults.standard.set(loopMode.rawValue, forKey: "wallpaperLoop") }
@@ -270,7 +289,7 @@ final class WallpaperController {
         if let loopMode { config.loopMode = loopMode }
         var next = configurations
         next[id] = config
-        try store.save(next)
+        try save(next)
         configurations = next
         errors.removeValue(forKey: id)
         await rebuildPlayback()

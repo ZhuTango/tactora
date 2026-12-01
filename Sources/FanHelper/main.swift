@@ -13,7 +13,8 @@ import SystemConfiguration
     static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     // LaunchServices can block indefinitely in a launch daemon. Read the kernel
     // process names so this check never waits on a GUI session's XPC reply.
-    static var competing: Bool {
+    static var competing: Bool { processIsRunning(named: "Macs Fan Control") }
+    static func processIsRunning(named expectedName: String) -> Bool {
         var mib = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
         var size = 0
         guard sysctl(&mib, 4, nil, &size, nil, 0) == 0 else { return true }
@@ -27,12 +28,18 @@ import SystemConfiguration
         return entries.prefix(size / stride).contains { entry in
             var name = entry.kp_proc.p_comm
             return withUnsafeBytes(of: &name) {
-                String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) == "Macs Fan Control"
+                String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) == expectedName
             }
         }
     }
     static var thermalOK: Bool { ProcessInfo.processInfo.thermalState == .nominal }
-    init(engine: FanEngine) {
+    private let configurationBlocker: @MainActor () -> String?
+    init(engine: FanEngine, configurationBlocker: @escaping @MainActor () -> String? = {
+        if !FanService.thermalOK { return "系统热压力升高，已请求恢复系统自动控制。" }
+        if FanService.competing { return "检测到其他控速软件，已请求恢复系统自动控制。" }
+        return nil
+    }) {
+        self.configurationBlocker = configurationBlocker
         self.engine = engine
         super.init()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -62,7 +69,11 @@ import SystemConfiguration
     private nonisolated func configure(_ enabled: Bool, fullSpeed: Bool, low: Double, high: Double, reply: @escaping (Bool, String) -> Void) {
         Task { @MainActor in
             if !enabled { self.engine.stop(reason: "温控已关闭"); reply(!self.engine.recoveryPending, self.engine.message); return }
-            guard Self.thermalOK, !Self.competing else { reply(false, "请先退出其他控速软件，并等待系统热压力恢复正常。"); return }
+            if let reason = self.configurationBlocker() {
+                self.engine.stop(reason: reason)
+                reply(false, self.engine.message)
+                return
+            }
             do { try self.engine.enable(curve: FanCurve(low: low, high: high), fullSpeed: fullSpeed, now: Self.now); reply(true, self.engine.message) }
             catch { reply(false, error.localizedDescription + " · " + self.engine.message) }
         }

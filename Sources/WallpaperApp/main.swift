@@ -40,15 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
                $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
            }) { NSApp.terminate(nil); return }
-        do {
-            controller = try WallpaperController(automaticallyPauseWhenOccluded:
-                UserDefaults.standard.object(forKey: "pauseWhenCovered") as? Bool ?? true)
-            try controller.migrateLegacy(defaults: .standard)
-        } catch {
-            showError(error)
-            NSApp.terminate(nil)
-            return
-        }
+        controller = WallpaperController(automaticallyPauseWhenOccluded:
+            UserDefaults.standard.object(forKey: "pauseWhenCovered") as? Bool ?? true, legacyDefaults: .standard)
         NSApp.applicationIconImage = ToolIcon.appImage(size: 256)
         keepAwake.onChange = { [weak self] in self?.updateMenu() }
         keyboardManager.start()
@@ -163,6 +156,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         observers.append((center, token))
     }
 
+    @objc private func retryWallpaperConfiguration() {
+        controller.loadConfiguration(legacyDefaults: .standard)
+        if let error = controller.configurationError { showError(error) }
+        else { refreshDisplays() }
+    }
+
     private func refreshDisplays() {
         refreshTask?.cancel()
         guard ToolFeature.wallpaper.isEnabled() else { return }
@@ -255,6 +254,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let shortcut = quickShortcut.shortcut { applyShortcut(shortcut, to: quickEntry) }
         self.menu.addItem(.separator())
         self.menu.autoenablesItems = false
+        if let error = controller.configurationError {
+            let retry = add(AppLanguage.english ? "Wallpaper configuration unavailable · Retry" : "壁纸配置未载入 · 重试",
+                            to: self.menu, action: #selector(retryWallpaperConfiguration))
+            retry.toolTip = error.localizedDescription
+        }
         if ToolFeature.clipboard.isEnabled() {
             let item = add(shortcutRegistered ? AppLanguage.text("剪贴板列表…") : "剪贴板列表…（快捷键被占用）", to: self.menu, action: #selector(showClipboard))
             if shortcutRegistered { applyShortcut(ClipboardShortcut.saved(), to: item) }

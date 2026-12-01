@@ -19,6 +19,23 @@ import AppKit
         let store = ClipboardStore(url: root.appendingPathComponent("history.json"), pasteboard: board)
         let manager = OCRManager(store: store, defaults: defaults)
         defer { manager.stop(); store.stop() }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let diagnostic = root.appendingPathComponent("stderr")
+        let missing = root.appendingPathComponent("missing.png")
+        try Data().write(to: diagnostic)
+        board.clearContents()
+        board.setString("preserve", forType: .string)
+        manager.finishCapture(status: 1, reason: .exit, image: missing, diagnostic: diagnostic)
+        precondition(manager.status.isEmpty)
+        try Data("error".utf8).write(to: diagnostic)
+        manager.finishCapture(status: 1, reason: .exit, image: missing, diagnostic: diagnostic)
+        precondition(!manager.status.isEmpty)
+        let captureError = manager.status
+        manager.finishCapture(status: 0, reason: .exit, image: missing, diagnostic: diagnostic)
+        precondition(!manager.status.isEmpty && manager.status != captureError)
+        precondition(board.string(forType: .string) == "preserve" && !manager.busy)
+        print("PASS: OCR capture cancellation, process diagnostic and missing image preserve clipboard")
+        if CommandLine.arguments.contains("--capture-outcomes-only") { return }
         let settings = OCRSettingsView(manager: manager)
         func views(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(views) }
         let picker = views(settings).compactMap { $0 as? NSPopUpButton }.first { $0.identifier?.rawValue == "ocr.lineBreakMode" }!

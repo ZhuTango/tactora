@@ -57,14 +57,20 @@ final class OCRManager {
         } else {
             status = ""
             hotkey.unregister(); task?.cancel()
-            if process?.isRunning == true { process?.terminate() }
+            cancelCapture()
             toast?.orderOut(nil)
         }
         onChange?()
     }
     func stop() {
         hotkey.unregister(); task?.cancel(); toastTask?.cancel(); toast?.orderOut(nil)
-        if process?.isRunning == true { process?.terminate() }
+        cancelCapture()
+    }
+    private func cancelCapture() {
+        guard let capture = process else { return }
+        process = nil
+        busy = false
+        if capture.isRunning { capture.terminate() }
     }
     func capture() {
         guard ToolFeature.ocr.isEnabled(in: defaults), !busy, canCapture?() != false else { return }
@@ -88,15 +94,18 @@ final class OCRManager {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let capture = Process(); capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             capture.arguments = ["-i", "-s", "-x", "-t", "png", url.path]
-            capture.standardOutput = FileHandle.nullDevice; capture.standardError = FileHandle.nullDevice
+            capture.standardOutput = FileHandle.nullDevice
+            let diagnosticURL = directory.appendingPathComponent("capture.stderr")
+            try Data().write(to: diagnosticURL)
+            capture.standardError = try FileHandle(forWritingTo: diagnosticURL)
             capture.terminationHandler = { [weak self] result in
                 Task { @MainActor in
                     defer { try? FileManager.default.removeItem(at: directory) }
-                    guard let self else { return }
+                    guard let self, self.process === result else { return }
                     self.process = nil; self.busy = false
-                    guard ToolFeature.ocr.isEnabled(in: self.defaults), result.terminationStatus == 0,
-                          let data = try? Data(contentsOf: url) else { self.onChange?(); return }
-                    self.recognize(data)
+                    guard ToolFeature.ocr.isEnabled(in: self.defaults) else { self.onChange?(); return }
+                    self.finishCapture(status: result.terminationStatus, reason: result.terminationReason,
+                                       image: url, diagnostic: diagnosticURL)
                 }
             }
             process = capture
@@ -106,12 +115,28 @@ final class OCRManager {
             notify("无法启动截图：" + error.localizedDescription, "Could not capture: " + error.localizedDescription)
         }
     }
+    func finishCapture(status: Int32, reason: Process.TerminationReason, image: URL, diagnostic: URL) {
+        if reason == .exit && status == 0 {
+            recognizeImage(at: image)
+            return
+        }
+        // Interactive screencapture exits with 1 and no output when Esc cancels selection.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: diagnostic.path)
+        let diagnosticSize = (attributes?[.size] as? NSNumber)?.intValue
+        if reason == .exit && status == 1 && diagnosticSize == 0 && !FileManager.default.fileExists(atPath: image.path) {
+            self.status = ""
+            onChange?()
+            return
+        }
+        notify("截图失败（状态 " + String(status) + "），请检查屏幕录制权限并重试。",
+               "Capture failed (status " + String(status) + "). Check Screen Recording permission and try again.")
+    }
     func recognizeImage(at url: URL) {
         guard ToolFeature.ocr.isEnabled(in: defaults), !busy else { return }
         do {
-            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size <= 40 * 1024 * 1024 else { throw NSError(domain: "TactoraOCR", code: 2, userInfo: [NSLocalizedDescriptionKey: "图片超过 40 MB"] ) }
-            recognize(try Data(contentsOf: url))
+            recognize(try BoundedFileReader.read(url, maximumBytes: 40 * 1024 * 1024))
+        } catch is BoundedFileReader.TooLarge {
+            notify("图片超过 40 MB", "Image exceeds 40 MB")
         } catch { notify("无法读取图片：" + error.localizedDescription, "Could not read image: " + error.localizedDescription) }
     }
     func recognizeScreenshot(_ data: Data) { recognize(data) }

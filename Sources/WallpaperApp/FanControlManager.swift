@@ -3,19 +3,8 @@ import ServiceManagement
 import OSLog
 
 @MainActor
-func refreshFanHelperRegistration(previous: String?, current: String,
-    unregister: () async throws -> Void, register: () throws -> Void, save: () -> Void) async throws {
-    guard previous != current else { return }
-    try await unregister()
-    for attempt in 0..<3 {
-        do { try register(); save(); return }
-        catch {
-            let error = error as NSError
-            guard error.domain == "SMAppServiceErrorDomain", error.code == 1, attempt < 2 else { throw error }
-            // ServiceManagement can finish unregistering before its registration state settles.
-            try await Task.sleep(nanoseconds: 500_000_000)
-        }
-    }
+func registerFanHelperIfNeeded(status: SMAppService.Status, register: () throws -> Void) throws {
+    if status != .enabled && status != .requiresApproval { try register() }
 }
 
 /// Bounded retry frequency, without a terminal retry count. No hardware writes here.
@@ -36,21 +25,29 @@ struct FanConnectionRecovery {
 
 /// A blocked UI must not starve the hardware lease. Only one heartbeat may be outstanding.
 final class FanHeartbeat {
+    private let queue = DispatchQueue(label: "local.tango.fan-heartbeat", qos: .userInitiated)
     private let timer: DispatchSourceTimer
+    // Only the heartbeat queue reads or writes the outstanding request timestamp.
+    private var pendingSince: DispatchTime?
+
     init(send: @escaping (@escaping () -> Void) -> Void, timedOut: @escaping () -> Void) {
-        let queue = DispatchQueue(label: "local.tango.fan-heartbeat", qos: .userInitiated)
         timer = DispatchSource.makeTimerSource(queue: queue)
-        let ready = DispatchSemaphore(value: 1)
-        var sentAt = DispatchTime.now()
-        var expired = false
-        timer.setEventHandler {
-            guard !expired else { return }
-            if ready.wait(timeout: .now()) == .success {
-                sentAt = .now()
-                send { ready.signal() }
-            } else if DispatchTime.now() >= sentAt + FanConnectionRecovery.configurationTimeout {
-                expired = true
-                timedOut()
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = DispatchTime.now()
+            if let pendingSince = self.pendingSince {
+                if now >= pendingSince + (FanEngine.leaseDuration - 2) {
+                    self.timer.cancel()
+                    timedOut()
+                }
+                return
+            }
+            self.pendingSince = now
+            send { [weak self] in
+                self?.queue.async { [weak self] in
+                    guard self?.pendingSince == now else { return }
+                    self?.pendingSince = nil
+                }
             }
         }
         timer.schedule(deadline: .now(), repeating: .seconds(2))
@@ -61,8 +58,6 @@ final class FanHeartbeat {
 
 @MainActor final class FanControlManager {
     private static let log = Logger(subsystem: "local.tango.macbglive", category: "FanConnection")
-    private static let registrationKey = "fans.helperRegisteredBuild.v1"
-    private static var currentBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown" }
     private var registrationUpdating = false
     private var configuring = false
     private var recovery = FanConnectionRecovery()
@@ -75,22 +70,26 @@ final class FanHeartbeat {
     private var connection: NSXPCConnection?
     private var timer: Timer?
     private var heartbeat: FanHeartbeat?
-    private(set) var fullSpeed = false
+    private var wantsFullSpeed = false
+    var fullSpeed: Bool { active && wantsFullSpeed }
     var speedActionTitle: String {
         if fullSpeed { return AppLanguage.english ? "Resume fan curve" : "恢复温度曲线" }
+        if wantsFullSpeed { return AppLanguage.english ? "Cancel full-speed request" : "取消全速请求" }
         return AppLanguage.english ? "Full speed" : "风扇全速"
     }
     func toggleFullSpeed() {
-        if !fullSpeed && competing() {
+        if !wantsFullSpeed && competing() {
             message = "Macs Fan Control 正在运行，请先恢复自动模式并退出它。"; changed(); return
         }
-        fullSpeed.toggle()
+        wantsFullSpeed.toggle()
+        confirmedAt = nil
         setEnabled(true)
     }
     private var generation = 0
     private var observers: [NSObjectProtocol] = []
     private var requested = false
     private var preserveControlStatus = false
+    private let readSnapshot: () throws -> FanSnapshot
     private let readQueue = DispatchQueue(label: "local.tango.fan-read", qos: .utility)
     private(set) var history: [FanHistorySample] = []
     private var warning = FanWarningState()
@@ -108,7 +107,7 @@ final class FanHeartbeat {
         let fresh = history.last.flatMap { (0...8).contains(time.timeIntervalSince($0.time)) ? $0 : nil }
         if let fresh, fresh.temperature >= 90 {
             issue = AppLanguage.english ? "CPU core temperature at or above 90°C" : "CPU 核心温度持续达到或超过 90°C"
-        } else if enabled && active && fresh?.speeds.isEmpty != false {
+        } else if enabled && fresh?.speeds.isEmpty != false {
             issue = AppLanguage.english ? "Temperature or fan readings unavailable" : "持续无法读取核心温度或风扇转速"
         } else { issue = nil }
         if issue == nil { warningPanel?.orderOut(nil) }
@@ -127,7 +126,11 @@ final class FanHeartbeat {
     private var reading = false
     private(set) var snapshot: FanSnapshot?
     private(set) var message = "系统自动控制"
-    private(set) var active = false
+    private var confirmedAt: TimeInterval?
+    var active: Bool {
+        guard let confirmedAt else { return false }
+        return ProcessInfo.processInfo.systemUptime - confirmedAt < FanEngine.leaseDuration
+    }
     var onChange: (() -> Void)?
     var onTelemetryChange: (() -> Void)?
     var onDisplayChange: (() -> Void)?
@@ -167,9 +170,9 @@ final class FanHeartbeat {
     static var service: SMAppService { .daemon(plistName: FanHelperIdentity.plist) }
     init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init, competing: @escaping () -> Bool = {
         !NSRunningApplication.runningApplications(withBundleIdentifier: "com.crystalidea.macsfancontrol").isEmpty
-    }, serviceEnabled: @escaping () -> Bool = {
+    }, readSnapshot: @escaping () throws -> FanSnapshot = { try FanSMC().snapshot() }, serviceEnabled: @escaping () -> Bool = {
         SMAppService.daemon(plistName: FanHelperIdentity.plist).status == .enabled
-    }) { self.defaults = defaults; self.now = now; self.competing = competing; self.serviceEnabled = serviceEnabled }
+    }) { self.readSnapshot = readSnapshot; self.defaults = defaults; self.now = now; self.competing = competing; self.serviceEnabled = serviceEnabled }
     func start() {
         guard timer == nil else { return }
         timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -185,7 +188,6 @@ final class FanHeartbeat {
             if self?.enabled == true { self?.connectAndConfigure() }
         } })
         if enabled { setEnabled(true) }
-        else if serviceEnabled(), defaults.string(forKey: Self.registrationKey) != Self.currentBuild { authorize() }
     }
     private func prepareForSleep() {
         guard !sleeping else { return }
@@ -196,7 +198,7 @@ final class FanHeartbeat {
         // The helper also independently releases ownership on sleep and lease expiry.
         generation += 1
         configureTimeout?.cancel(); configureTimeout = nil
-        configuring = false; heartbeat = nil; active = false
+        configuring = false; heartbeat = nil; confirmedAt = nil
         let token = generation
         proxy()?.configure(false, low: curve.low, high: curve.high) { [weak self] ok, _ in
             Task { @MainActor in
@@ -209,18 +211,19 @@ final class FanHeartbeat {
     func setEnabled(_ value: Bool) {
         generation += 1; configuring = false; heartbeat = nil
         recovery.reset()
-        if !value { fullSpeed = false; warning = FanWarningState(); warningPanel?.orderOut(nil) }
+        confirmedAt = nil
+        if !value { wantsFullSpeed = false; warning = FanWarningState(); warningPanel?.orderOut(nil) }
         requested = value
         preserveControlStatus = true
         ToolFeature.fans.setEnabled(value, in: defaults)
         if value { connectAndConfigure() }
         else {
             generation += 1; heartbeat = nil
-            guard let proxy = proxy() else { active = false; message = "已关闭；辅助服务失联时会在 6 秒租约超时后尝试恢复系统控制。"; changed(); return }
+            guard let proxy = proxy() else { confirmedAt = nil; message = "已关闭；辅助服务失联时会在 6 秒租约超时后尝试恢复系统控制。"; changed(); return }
             let token = generation
             proxy.configure(false, low: curve.low, high: curve.high) { [weak self] ok, status in Task { @MainActor in
                 guard let self, token == self.generation else { return }
-                self.active = false; self.message = status; self.changed()
+                self.confirmedAt = nil; self.message = status; self.changed()
                 if ok { self.disconnect(); self.preserveControlStatus = false }
             } }
         }
@@ -243,14 +246,7 @@ final class FanHeartbeat {
             guard let self else { return }
             do {
                 let service = Self.service
-                if service.status == .enabled || service.status == .requiresApproval {
-                    try await refreshFanHelperRegistration(previous: self.defaults.string(forKey: Self.registrationKey), current: Self.currentBuild,
-                        unregister: { try await service.unregister() }, register: { try service.register() },
-                        save: { self.defaults.set(Self.currentBuild, forKey: Self.registrationKey) })
-                } else {
-                    try service.register()
-                    self.defaults.set(Self.currentBuild, forKey: Self.registrationKey)
-                }
+                try registerFanHelperIfNeeded(status: service.status) { try service.register() }
                 self.registrationUpdating = false
                 self.message = service.status == .requiresApproval ? "请在系统设置 → 通用 → 登录项中允许方寸风扇辅助服务。" : "辅助服务已注册。"
                 if self.requested { self.connectAndConfigure() }
@@ -275,7 +271,6 @@ final class FanHeartbeat {
             message = Self.service.status == .requiresApproval ? "等待系统批准风扇辅助服务。" : "请先点击“授权辅助服务”，再开启温控。"
             changed(); return
         }
-        if defaults.string(forKey: Self.registrationKey) != Self.currentBuild { authorize(); return }
         do {
             if connection == nil {
                 let candidate = NSXPCConnection(machServiceName: FanHelperIdentity.label, options: .privileged)
@@ -291,7 +286,7 @@ final class FanHeartbeat {
             }
             configureTimeout?.cancel()
             generation += 1; heartbeat = nil
-            configuring = true
+            configuring = true; confirmedAt = nil
             message = "正在连接风扇辅助服务…"; changed()
             let token = generation
             configureTimeout = Task { @MainActor [weak self] in
@@ -302,33 +297,40 @@ final class FanHeartbeat {
                 self.disconnect(); self.message = "辅助服务响应超时，等待自动重连。"; self.changed()
             }
             guard let remote = proxy() else { disconnect(); return }
-            let configured: (Bool, String) -> Void = { [weak self] ok, status in Task { @MainActor in
-                guard let self, token == self.generation else { return }
-                self.configureTimeout?.cancel(); self.configureTimeout = nil
-                self.configuring = false; self.active = ok
-                if ok { self.recovery.reset() } else { self.heartbeat = nil }
-                self.recovery.deferRetry(after: self.now())
-                self.message = status; self.changed()
-            } }
-            if fullSpeed { remote.configureFullSpeed(low: curve.low, high: curve.high, reply: configured) }
-            else { remote.configure(true, low: curve.low, high: curve.high, reply: configured) }
-            heartbeat = FanHeartbeat(send: { [weak self] done in
-                remote.heartbeat { data, status in
-                    done()
-                    Task { @MainActor in
-                        guard let self, self.generation == token, !self.configuring else { return }
-                        if let data, let value = try? JSONDecoder().decode(FanSnapshot.self, from: data) {
-                            self.snapshot = value; self.active = value.active
-                        }
-                        self.message = status; self.changed()
-                    }
+            let configured: (Bool, String) -> Void = { [weak self] ok, status in
+                let acknowledgedAt = ProcessInfo.processInfo.systemUptime
+                Task { @MainActor in
+                    guard let self, token == self.generation else { return }
+                    self.configureTimeout?.cancel(); self.configureTimeout = nil
+                    self.configuring = false; self.confirmedAt = ok ? acknowledgedAt : nil
+                    if ok { self.recovery.reset() } else { self.heartbeat = nil }
+                    self.recovery.deferRetry(after: self.now())
+                    self.message = status; self.changed()
+                    if ok { self.startHeartbeat(remote: remote, token: token) }
                 }
-            }, timedOut: { [weak self] in Task { @MainActor in
-                guard let self, self.generation == token else { return }
-                Self.log.notice("心跳回复超时，重新建立温控连接")
-                self.disconnect(); self.message = "辅助服务心跳超时，正在重新连接。"; self.changed()
-            } })
+            }
+            if wantsFullSpeed { remote.configureFullSpeed(low: curve.low, high: curve.high, reply: configured) }
+            else { remote.configure(true, low: curve.low, high: curve.high, reply: configured) }
         } catch { message = error.localizedDescription; changed() }
+    }
+    private func startHeartbeat(remote: FanHelperProtocol, token: Int) {
+        heartbeat = FanHeartbeat(send: { [weak self] done in
+            let sentAt = ProcessInfo.processInfo.systemUptime
+            remote.heartbeat { data, status in
+                done()
+                Task { @MainActor in
+                    guard let self, self.generation == token, !self.configuring else { return }
+                    if let data, let value = try? JSONDecoder().decode(FanSnapshot.self, from: data) {
+                        self.snapshot = value; self.confirmedAt = value.active ? sentAt : nil
+                    } else { self.confirmedAt = nil }
+                    self.message = status; self.changed()
+                }
+            }
+        }, timedOut: { [weak self] in Task { @MainActor in
+            guard let self, self.generation == token else { return }
+            Self.log.notice("心跳回复超时，重新建立温控连接")
+            self.disconnect(); self.message = "辅助服务心跳超时，正在重新连接。"; self.changed()
+        } })
     }
     private func proxy() -> FanHelperProtocol? {
         let token = generation
@@ -348,8 +350,8 @@ final class FanHeartbeat {
         }
         guard (enabled || warningsEnabled || showInMenuBar || menuVisible || shouldMonitor?() == true), !reading else { return }
         reading = true
-        readQueue.async { [weak self] in
-            let result = Result { try FanSMC().snapshot() }
+        readQueue.async { [weak self, readSnapshot] in
+            let result = Result { try readSnapshot() }
             Task { @MainActor in
                 guard let self else { return }; self.reading = false
                 switch result {
@@ -371,7 +373,7 @@ final class FanHeartbeat {
         configureTimeout?.cancel(); configureTimeout = nil
         generation += 1
         let old = connection; connection = nil; old?.invalidate()
-        heartbeat = nil; configuring = false; active = false
+        heartbeat = nil; configuring = false; confirmedAt = nil
         recovery.deferRetry(after: now())
     }
     private func changed() { onChange?(); onTelemetryChange?() }

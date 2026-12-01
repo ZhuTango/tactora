@@ -18,7 +18,7 @@ final class Hardware: FanHardware {
   let engine = FanEngine(hardware: hw, saveOwned: { saved = $0 })
   try engine.enable(curve: FanCurve(), now: 0)
   precondition(engine.active && saved == [0,1])
-  engine.tick(now: 7, thermalOK: true)
+  engine.renew(now: 6) // A late heartbeat must not revive expired ownership.
   precondition(!engine.active && hw.modes == [0,0] && saved.isEmpty)
   hw.failWrite = true
   do { try engine.enable(curve: FanCurve(), now: 10); preconditionFailure("expected partial failure") } catch {}
@@ -38,6 +38,7 @@ final class Hardware: FanHardware {
   precondition(!engine.active && hw.modes == [0,0])
   hw.actual = 0
   try engine.enable(curve: FanCurve(), now: 50)
+  for t in stride(from: 52, through: 68, by: 2) { engine.renew(now: Double(t)) }
   engine.renew(now: 69); engine.tick(now: 69, thermalOK: true)
   precondition(engine.active, "Allow spin-up")
   engine.renew(now: 71); engine.tick(now: 71, thermalOK: true)
@@ -48,6 +49,7 @@ final class Hardware: FanHardware {
   try engine.enable(curve: FanCurve(low: 50, high: 90), now: 80)
   hw.actual = hw.written.last!
   hw.temperature = 80
+  for t in stride(from: 82, through: 98, by: 2) { engine.renew(now: Double(t)) }
   engine.renew(now: 100); engine.tick(now: 100, thermalOK: true)
   precondition(engine.active && hw.written.last == 4500, "A new target must get its own response window")
   hw.actual = 0

@@ -136,16 +136,24 @@ final class KeyboardController {
             } catch { errors[device.id] = error.localizedDescription; mappingFailures[device.id] = error.localizedDescription }
         }
         let triggers = active ? connected.filter { !$0.builtIn && profile(for: $0).disableBuiltIn } : []
-        backend.prepareProtection(triggers)
         let shouldBlock = !triggers.isEmpty
         let targets = shouldBlock ? connected.filter(\.builtIn) : []
         if !shouldBlock { blockFailures = [:] }
         for device in blocked where !targets.contains(device) { backend.unblock(device) }
         blocked.removeAll { !targets.contains($0) }
-        for device in targets where !blocked.contains(device) {
+        backend.prepareProtection(targets.isEmpty ? [] : triggers)
+        // block is idempotent. Revalidate even a previously confirmed target:
+        // the helper may have independently released its lease or lost the device.
+        for device in targets {
             if let failure = blockFailures[device.id] { errors[device.id] = failure; continue }
-            do { try backend.block(device); blocked.append(device) }
-            catch { errors[device.id] = error.localizedDescription; blockFailures[device.id] = error.localizedDescription }
+            do {
+                try backend.block(device)
+                if !blocked.contains(device) { blocked.append(device) }
+            } catch {
+                blocked.removeAll { $0 == device }
+                errors[device.id] = error.localizedDescription
+                blockFailures[device.id] = error.localizedDescription
+            }
         }
         onChange?()
     }

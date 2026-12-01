@@ -1,7 +1,28 @@
 import AppKit
 
 @main struct ScreenshotScrollPerformanceChecks {
+    static func checkExport() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("source"), target = dir.appendingPathComponent("target")
+        let recording = Data("recording".utf8)
+        try recording.write(to: source)
+        try RecordingExport.copy(from: source, to: target)
+        try Data("previous".utf8).write(to: target)
+        try RecordingExport.copy(from: source, to: target)
+        do {
+            try RecordingExport.copy(from: dir.appendingPathComponent("missing"), to: target)
+            preconditionFailure("Missing source must fail")
+        } catch {}
+        let saved = try Data(contentsOf: target)
+        precondition(saved == recording)
+        print("PASS: recording export creates, replaces and preserves destination on failure")
+    }
+
     static func main() throws {
+        try checkExport()
+
         let width = 1200, height = 3000, viewport = 1000
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

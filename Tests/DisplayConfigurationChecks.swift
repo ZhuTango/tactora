@@ -35,7 +35,7 @@ func checkLegacyMigration() throws {
     checkEqual(Set(targets.map(\.id)).count, targets.count)
     defaults.set("/tmp/legacy.mov", forKey: "videoPath")
     defaults.set(true, forKey: "videoStopped")
-    let controller = try WallpaperController(store: store)
+    let controller = WallpaperController(store: store)
     try controller.migrateLegacy(defaults: defaults)
     checkEqual(controller.configurations.count, targets.count)
     check(controller.configurations.values.allSatisfy { $0.path == "/tmp/legacy.mov" && $0.stopped })
@@ -44,4 +44,25 @@ func checkLegacyMigration() throws {
     defaults.set("/tmp/another.mov", forKey: "videoPath")
     try controller.migrateLegacy(defaults: defaults)
     checkEqual(try store.load(), saved)
+}
+
+@MainActor
+func checkWallpaperStartupRecovery() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DisplayConfigurationStore(url: folder.appendingPathComponent("displays.json"))
+    let original = Data("damaged".utf8)
+    try original.write(to: store.url)
+    let controller = WallpaperController(store: store, connected: { [] })
+    checkNotNil(controller.configurationError)
+    await controller.refreshDisplays()
+    do { try await controller.setStopped(true); fail("Must preserve unreadable configuration") } catch {}
+    checkEqual(try Data(contentsOf: store.url), original)
+    let records = ["test": DisplayConfiguration(name: "Test", path: "/offline", kind: .video, stopped: true)]
+    try store.save(records)
+    controller.loadConfiguration(legacyDefaults: nil)
+    checkNil(controller.configurationError)
+    checkEqual(controller.configurations, records)
+    print("PASS: corrupt wallpaper config allows startup, prevents overwrite, and reloads after repair")
 }

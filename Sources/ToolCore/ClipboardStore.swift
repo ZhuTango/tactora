@@ -222,9 +222,7 @@ final class ClipboardStore {
     @discardableResult func copyOCRText(_ text: String) throws -> Bool {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf8.count <= Self.maximumTextBytes else { throw failure("识别结果为空或超过 64 KB，原剪贴板已保留。") }
-        pasteboard.clearContents()
-        guard pasteboard.setString(text, forType: .string) else { throw failure("无法复制识别结果。") }
-        lastChange = pasteboard.changeCount
+        try replacePasteboardContents { pasteboard.setString(text, forType: .string) }
         guard enabled, !suspended, error == nil else { return false }
         var entry = ClipboardEntry(id: UUID(), kind: .text, text: text, paths: [], date: now())
         entry.origin = "ocr"
@@ -290,26 +288,22 @@ final class ClipboardStore {
     }
     func copy(_ id: UUID) throws {
         guard let entry = entries.first(where: { $0.id == id }) else { throw failure("记录已删除。") }
-        let success: Bool
         switch entry.kind {
         case .text:
-            pasteboard.clearContents()
-            success = pasteboard.setString(entry.text, forType: .string)
+            try replacePasteboardContents { pasteboard.setString(entry.text, forType: .string) }
         case .files:
             guard !entry.paths.isEmpty, entry.paths.allSatisfy({ FileManager.default.fileExists(atPath: $0) }) else {
                 throw failure("原文件已移动或删除，无法复制。历史仅保存文件引用。")
             }
-            pasteboard.clearContents()
-            success = pasteboard.writeObjects(entry.paths.map { URL(fileURLWithPath: $0) as NSURL })
+            let urls = entry.paths.map { URL(fileURLWithPath: $0) as NSURL }
+            try replacePasteboardContents { pasteboard.writeObjects(urls) }
         case .image:
             guard let url = imageURL(for: entry), let type = entry.imageType, [NSPasteboard.PasteboardType.png.rawValue, NSPasteboard.PasteboardType.tiff.rawValue].contains(type) else { throw failure("图片记录无效。") }
-            let data = try Data(contentsOf: url)
-            guard data.count <= Self.maximumImageBytes else { throw failure("缓存图片过大。") }
-            pasteboard.clearContents()
-            success = pasteboard.setData(data, forType: NSPasteboard.PasteboardType(type))
+            let data: Data
+            do { data = try BoundedFileReader.read(url, maximumBytes: Self.maximumImageBytes) }
+            catch is BoundedFileReader.TooLarge { throw failure("缓存图片过大。") }
+            try replacePasteboardContents { pasteboard.setData(data, forType: NSPasteboard.PasteboardType(type)) }
         }
-        lastChange = pasteboard.changeCount
-        if !success { throw failure("无法写入系统剪贴板，请重试。") }
         // Our own pasteboard write is intentionally skipped by poll, so record recency here.
         if let index = entries.firstIndex(where: { $0.id == id }) {
             var recent = entries.remove(at: index)
@@ -318,6 +312,43 @@ final class ClipboardStore {
             saveOrPause()
             onChange?()
         }
+    }
+    func replacePasteboardContents(_ write: () -> Bool) throws {
+        let originalChange = pasteboard.changeCount
+        let items = pasteboard.pasteboardItems
+        guard items != nil || pasteboard.types?.isEmpty != false else {
+            throw failure("无法读取原剪贴板，请重试。")
+        }
+        // Pasteboard items can be lazy and become unreadable once ownership changes.
+        var remainingBackupBytes = 64 * 1024 * 1024
+        let backup = try (items ?? []).map { item in
+            let saved = NSPasteboardItem()
+            for type in item.types {
+                guard let data = item.data(forType: type) else { throw failure("无法读取原剪贴板，请重试。") }
+                guard data.count <= remainingBackupBytes else {
+                    throw failure("原剪贴板超过 64 MB，无法安全替换。")
+                }
+                remainingBackupBytes -= data.count
+                guard saved.setData(data, forType: type) else {
+                    throw failure("无法保留原剪贴板，请重试。")
+                }
+            }
+            return saved
+        }
+        guard pasteboard.changeCount == originalChange else { throw failure("剪贴板已被其他应用更改，请重试。") }
+        let ownedChange = pasteboard.clearContents()
+        if write() {
+            lastChange = ownedChange
+            return
+        }
+        // Another app may have taken ownership while we were writing.
+        if pasteboard.changeCount == ownedChange {
+            lastChange = pasteboard.clearContents()
+            if !backup.isEmpty && !pasteboard.writeObjects(backup) {
+                throw failure("写入系统剪贴板失败，无法恢复原内容。")
+            }
+        }
+        throw failure("无法写入系统剪贴板，请重试。")
     }
     func setPinned(_ pinned: Bool, for id: UUID) throws {
         guard error == nil else { throw failure(error!) }

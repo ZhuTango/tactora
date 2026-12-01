@@ -67,6 +67,7 @@ protocol FanHardware: AnyObject {
 }
 /// Single-queue controller. The lease is independent of the UI and never renewed by its own timer.
 final class FanEngine {
+    static let leaseDuration: TimeInterval = 6
     private let hardware: FanHardware
     private let saveOwned: ([Int]) throws -> Void
     private var owned: [Int]
@@ -105,11 +106,21 @@ final class FanEngine {
         do { try apply(now: now) }
         catch { stop(reason: error.localizedDescription); throw error }
     }
-    func renew(now: TimeInterval) { if active { heartbeat = now } }
+    func renew(now: TimeInterval) {
+        guard active, checkLease(at: now) else { return }
+        heartbeat = now
+    }
+    private func checkLease(at now: TimeInterval) -> Bool {
+        guard now >= heartbeat, now - heartbeat < Self.leaseDuration else {
+            stop(reason: "温控连接超时，已请求恢复系统自动控制。")
+            return false
+        }
+        return true
+    }
     func tick(now: TimeInterval, thermalOK: Bool) {
         if recoveryPending { stop(reason: message); return }
         guard active else { return }
-        guard now - heartbeat < 6, now >= heartbeat else { stop(reason: "温控连接超时，已请求恢复系统自动控制。"); return }
+        guard checkLease(at: now) else { return }
         guard thermalOK else { stop(reason: "系统热压力升高，已请求恢复系统自动控制。"); return }
         do { try apply(now: now) } catch { stop(reason: error.localizedDescription) }
     }
