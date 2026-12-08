@@ -588,8 +588,8 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
                 }
                 self.updateFavorite()
                 let status = FileSearchSettingsView.status(state)
-                self.scopeButton.isHidden = !files.isEmpty
-                if files.isEmpty {
+                self.scopeButton.isHidden = !self.results.isEmpty
+                if self.results.isEmpty {
                     self.feedback.stringValue = (AppLanguage.english ? "No matching files · " : "未找到匹配文件 · ") + status
                 } else if matches.count > files.count {
                     self.feedback.stringValue = AppLanguage.english ? "Top 80 files · Refine your search" : "已显示前 80 个文件结果，可继续输入缩小范围"
@@ -798,7 +798,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         }
         var seen = Set<String>()
         appActions = (configured + appInventory).filter { seen.insert($0.id).inserted }.map { app in
-            QuickAction(id: "app." + app.id, title: Self.appTitle(app, alias: appAlias?(app)), detail: AppLanguage.english ? "Open application" : "打开应用", keywords: app.name, symbol: "app", destination: .application(app.path))
+            QuickAction(id: "app." + app.id, title: Self.appTitle(app, alias: appAlias?(app)), detail: AppLanguage.english ? "Open application" : "打开应用", keywords: ([app.name] + app.searchNames).joined(separator: " "), symbol: "app", destination: .application(app.path))
         }
     }
     private func refreshApps() {

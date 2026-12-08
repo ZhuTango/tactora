@@ -6,6 +6,7 @@ struct SwitcherApp: Identifiable, Sendable {
     let id: String
     let name: String
     let path: String
+    var searchNames: [String] = []
     var displayName: String {
         let filename = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         return filename != name && filename.localizedCaseInsensitiveContains(name) ? filename : name
@@ -201,7 +202,19 @@ final class AppSwitcher: NSObject {
                 let name = [bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
                             bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
                             url.deletingPathExtension().lastPathComponent].compactMap { $0 }.first { $0.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) } } ?? url.lastPathComponent
-                found[id] = SwitcherApp(id: id, name: name, path: url.path)
+                var names = Set([url.deletingPathExtension().lastPathComponent])
+                // Apps can ship Chinese names even when macOS selects the English Info.plist.
+                for locale in bundle.localizations where locale == "en" || locale.hasPrefix("zh") {
+                    guard let strings = bundle.url(forResource: "InfoPlist", withExtension: "strings", subdirectory: nil, localization: locale),
+                          let data = try? Data(contentsOf: strings),
+                          let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else { continue }
+                    for key in ["CFBundleDisplayName", "CFBundleName"] {
+                        if let value = info[key] as? String { names.insert(value) }
+                    }
+                }
+                if id == "com.quark.desktop" { names.insert("夸克网盘") }
+                names.remove(name)
+                found[id] = SwitcherApp(id: id, name: name, path: url.path, searchNames: names.sorted())
             }
         }
         return found.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -648,7 +661,7 @@ final class AppSwitcherSettingsView: NSView, NSTableViewDataSource, NSTableViewD
         let selectedID = filtered.indices.contains(table.selectedRow) ? filtered[table.selectedRow].id : nil
         filtered = manager.orderedApps(apps).filter { app in
             if query.isEmpty { return true }
-            let source = manager.displayName(for: app) + "\n" + app.displayName + "\n" + app.name + "\n" + app.path
+            let source = manager.displayName(for: app) + "\n" + app.displayName + "\n" + app.name + "\n" + app.path + "\n" + app.searchNames.joined(separator: "\n")
             if searchIndices[app.id]?.source != source { searchIndices[app.id] = AppSearchIndex(source: source) }
             return searchIndices[app.id]!.matches(query)
         }
