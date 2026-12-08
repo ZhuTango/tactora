@@ -106,7 +106,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         screenshots.onCapture = { [weak self] in
             self?.clipboardWindow?.close()
-            self?.quickWindow?.dismiss(restoreFocus: false)
         }
         screenshots.canCapture = { [weak self] in self?.ocr.busy != true }
         ocr.canCapture = { [weak self] in self?.screenshots.busy != true }
