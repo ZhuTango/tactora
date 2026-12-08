@@ -47,10 +47,29 @@ final class KeyboardLeaseHeartbeat: @unchecked Sendable {
     private func cancelOnQueue() { timer?.cancel(); timer = nil }
 }
 
+/// Two independent failed connections are required before touching an approved registration.
+/// A real helper reply (including a refusal to block) proves the launch registration works.
+struct KeyboardRegistrationRecovery {
+    private var failures = 0
+    private var attempted = false
+
+    mutating func receivedReply() { failures = 0; attempted = false }
+    mutating func endRequest() { failures = 0 }
+    mutating func needsRepairAfterFailure(enabled: Bool) -> Bool {
+        guard enabled, !attempted else { return false }
+        failures += 1
+        guard failures >= 2 else { return false }
+        attempted = true
+        return true
+    }
+}
+
 /// Asynchronous XPC: neither device scanning nor UI actions block waiting for root.
 @MainActor
 final class KeyboardHelperBridge {
     private var registrationAttempted = false
+    private var recovery = KeyboardRegistrationRecovery()
+    private var repairing = false
     static let registrationKey = "keyboard.helperRegisteredBuild.v1"
     static var currentBuild: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown" }
     static func recordRegistration() { UserDefaults.standard.set(currentBuild, forKey: registrationKey) }
@@ -66,7 +85,8 @@ final class KeyboardHelperBridge {
     static var available: Bool { service.status == .enabled }
     func configure(_ ids: [String]) {
         let ids = ids.sorted()
-        if ids.isEmpty { disconnect(); return }
+        if ids.isEmpty { disconnect(); recovery.endRequest(); return }
+        guard !repairing else { return }
         // Reuse an enabled service across builds. Unregistering first can
         // remove a working approval even when the subsequent registration fails.
         let service = Self.service
@@ -117,8 +137,9 @@ final class KeyboardHelperBridge {
                 proxy.setProtection(onConsole && !locked ? ids : [], reply: reply)
             }, update: { [weak self] active, message in
                 DispatchQueue.main.async {
-                    guard let self, self.generation == current,
-                          self.active != active || self.message != message else { return }
+                    guard let self, self.generation == current else { return }
+                    self.recovery.receivedReply()
+                    guard self.active != active || self.message != message else { return }
                     self.active = active
                     self.message = message
                     self.onChange?()
@@ -135,6 +156,28 @@ final class KeyboardHelperBridge {
         disconnect()
         retryAfter = Date().addingTimeInterval(5)
         message = reason
+        if recovery.needsRepairAfterFailure(enabled: Self.available) {
+            repairing = true
+            message = "辅助服务连续连接失败，正在更新系统登记…"
+            Task { @MainActor in
+                defer { self.repairing = false; self.onChange?() }
+                let service = Self.service
+                guard service.status == .enabled else { return }
+                do {
+                    try await service.unregister()
+                    for attempt in 1...3 {
+                        do { try service.register(); break }
+                        catch {
+                            let failure = error as NSError
+                            guard attempt < 3, failure.domain == "SMAppServiceErrorDomain", failure.code == 1 else { throw error }
+                            try await Task.sleep(nanoseconds: 500_000_000)
+                        }
+                    }
+                    Self.recordRegistration()
+                    retryAfter = .distantPast
+                } catch { message = "无法更新屏蔽辅助服务登记：" + error.localizedDescription }
+            }
+        }
         onChange?()
     }
 

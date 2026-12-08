@@ -91,7 +91,16 @@ final class KeyboardSettingsView: NSView {
     required init?(coder: NSCoder) { fatalError("Not used") }
     private func update(force: Bool = false) {
         switch KeyboardHelperBridge.service.status {
-        case .enabled: helperButton.title = AppLanguage.english ? "Protection helper enabled" : "屏蔽辅助服务已启用"
+        case .enabled:
+            if !controller.blocked.isEmpty {
+                helperButton.title = AppLanguage.english ? "Built-in keyboard blocked" : "内置键盘已屏蔽"
+            } else if controller.enabled && !controller.paused && controller.connected.contains(where: {
+                !$0.builtIn && controller.profile(for: $0).disableBuiltIn
+            }) {
+                helperButton.title = AppLanguage.english ? "Protection unconfirmed · Retry" : "屏蔽未确认 · 重新检测"
+            } else {
+                helperButton.title = AppLanguage.english ? "Protection on standby" : "屏蔽辅助服务待命"
+            }
         case .requiresApproval: helperButton.title = AppLanguage.english ? "Approve protection helper…" : "批准屏蔽辅助服务…"
         default: helperButton.title = AppLanguage.english ? "Enable protection helper…" : "启用屏蔽辅助服务…"
         }

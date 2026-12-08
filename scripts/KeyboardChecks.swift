@@ -2,6 +2,18 @@ import Foundation
 
 @main struct KeyboardChecks {
     @MainActor static func main() throws {
+        var registration = KeyboardRegistrationRecovery()
+        precondition(!registration.needsRepairAfterFailure(enabled: false))
+        precondition(!registration.needsRepairAfterFailure(enabled: true))
+        registration.endRequest()
+        precondition(!registration.needsRepairAfterFailure(enabled: true))
+        registration.receivedReply()
+        precondition(!registration.needsRepairAfterFailure(enabled: true))
+        precondition(registration.needsRepairAfterFailure(enabled: true))
+        precondition(!registration.needsRepairAfterFailure(enabled: true))
+        registration.receivedReply()
+        precondition(!registration.needsRepairAfterFailure(enabled: true))
+        precondition(registration.needsRepairAfterFailure(enabled: true))
         // Block the UI thread while a simulated cold helper takes longer than the
         // old three-second deadline. Renewals and replies must continue independently.
         let heartbeat = KeyboardLeaseHeartbeat()
