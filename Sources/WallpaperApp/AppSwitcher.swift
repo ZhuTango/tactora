@@ -321,6 +321,9 @@ final class AppSwitcher: NSObject {
         featureEnabled && bindings.values.contains { $0.shortcut?.keyCode == value.keyCode && $0.shortcut?.modifiers == value.modifiers }
     }
     private func error(_ message: String) -> NSError { NSError(domain: "AppSwitcher", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+    static func shouldHide(hasWindow: Bool, frontmost: Bool, active: Bool) -> Bool {
+        hasWindow && (frontmost || active)
+    }
     func activate(_ id: String) {
         guard featureEnabled else { return }
         guard let binding = bindings[id] else { return }
@@ -334,9 +337,15 @@ final class AppSwitcher: NSObject {
                 ($0[kCGWindowOwnerPID as String] as? Int) == Int(running.processIdentifier)
                     && ($0[kCGWindowLayer as String] as? Int) == 0
             }
+            // WeChat can be frontmost with visible windows while isHidden is stale.
+            // Clear the stale flag before asking AppKit to hide it again.
+            if Self.shouldHide(hasWindow: hasWindow, frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier, active: running.isActive) {
+                if running.isHidden { running.unhide() }
+                running.hide()
+                return
+            }
             if hasWindow && !running.isHidden {
-                if running.isActive { running.hide() }
-                else { running.activate(options: []) }
+                running.activate(options: [])
                 return
             }
             // A background process can outlive its last window. Opening sends the

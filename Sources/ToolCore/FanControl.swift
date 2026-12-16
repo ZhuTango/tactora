@@ -39,6 +39,7 @@ struct FanSnapshot: Codable {
     var chip: String
     var temperatures: [String: Double]
     var fans: [FanReading]
+    var helperVersion: String?
     var active: Bool = false
     var message: String = "系统自动控制"
     var maximumTemperature: Double? { temperatures.values.max() }
@@ -65,9 +66,65 @@ protocol FanHardware: AnyObject {
     func set(_ fan: FanReading, rpm: Double) throws
     func restore(_ ids: [Int]) throws
 }
-/// Single-queue controller. The lease is independent of the UI and never renewed by its own timer.
+/// Only the authenticated client may renew. No hardware operations, IPC or
+/// encoding happen under this lock. An expired session cannot be revived.
+final class FanLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var received: TimeInterval?
+    private var cached: FanSnapshot?
+    private var sampledAt: TimeInterval = 0
+    private var status = "系统自动控制"
+
+    func start(at time: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        received = time
+        cached = nil; status = "正在确认温控状态"
+    }
+    func close(_ reason: String) {
+        lock.lock(); defer { lock.unlock() }
+        received = nil; cached = nil; status = reason
+    }
+    var failureReason: String {
+        lock.lock(); defer { lock.unlock() }
+        return status
+    }
+    func valid(at time: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let received else { return false }
+        // A concurrent ping can be newer than the tick that took this timestamp.
+        if time - received >= FanEngine.leaseDuration {
+            self.received = nil
+            status = "温控连接超时，等待恢复系统控制"
+            return false
+        }
+        return true
+    }
+    func publish(_ value: FanSnapshot, at time: TimeInterval) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let received, time - received < FanEngine.leaseDuration else { return false }
+        cached = value; sampledAt = time; status = value.message
+        return true
+    }
+    func ping(at time: TimeInterval) -> (FanSnapshot?, String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let last = received else { return (nil, status) }
+        if time - last >= FanEngine.leaseDuration {
+            received = nil; status = "温控连接超时，等待恢复系统控制"
+        } else if cached != nil && time - sampledAt >= FanEngine.hardwareTimeout {
+            received = nil; status = "硬件读写超时，等待恢复系统控制"
+        } else {
+            received = max(last, time)
+            return (cached, status)
+        }
+        return (nil, status)
+    }
+}
+
+/// All mutable engine state stays on the hardware queue except the locked lease.
 final class FanEngine {
-    static let leaseDuration: TimeInterval = 6
+    static let leaseDuration: TimeInterval = 12
+    static let hardwareTimeout: TimeInterval = 6
+    static let helperIdleTimeout: TimeInterval = 60
     private let hardware: FanHardware
     private let saveOwned: ([Int]) throws -> Void
     private var owned: [Int]
@@ -75,57 +132,83 @@ final class FanEngine {
     private var curve = FanCurve()
     private var fullSpeed = false
     private var filter = FanTemperatureFilter()
-    private var heartbeat: TimeInterval = 0
+    let lease = FanLease()
+    private static let log = Logger(subsystem: "local.tango.macbglive", category: "FanHardware")
+    private let clock: () -> TimeInterval
+    private func measured<T>(_ operation: String, _ action: () throws -> T) rethrows -> T {
+        let start = clock()
+        defer {
+            let elapsed = clock() - start
+            if elapsed >= 0.5 {
+                Self.log.notice("慢操作 \(operation, privacy: .public) \(elapsed, privacy: .public)s")
+            }
+        }
+        return try action()
+    }
     private var commandedRPM: [Int: Double] = [:]
     private var responseSince: [Int: TimeInterval] = [:]
     private(set) var active = false
     private(set) var message = "系统自动控制"
     private(set) var snapshot: FanSnapshot?
     var recoveryPending: Bool { !active && !owned.isEmpty }
-    init(hardware: FanHardware, owned: [Int] = [], saveOwned: @escaping ([Int]) throws -> Void) {
-        self.hardware = hardware; self.owned = owned; self.saveOwned = saveOwned
+    init(hardware: FanHardware, owned: [Int] = [], clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, saveOwned: @escaping ([Int]) throws -> Void) {
+        self.clock = clock; self.hardware = hardware; self.owned = owned; self.saveOwned = saveOwned
         if !owned.isEmpty { stop(reason: "恢复上次中断的温控会话") }
     }
-    func enable(curve: FanCurve, fullSpeed: Bool = false, now: TimeInterval) throws {
+    func enable(curve: FanCurve, fullSpeed: Bool = false, thermalState: ProcessInfo.ThermalState = .nominal, now: TimeInterval) throws {
+        guard thermalState == .nominal || thermalState == .fair else {
+            stop(reason: "系统热压力严重，已请求恢复系统自动控制。")
+            throw FanControlError(message: message)
+        }
         guard curve.valid else { throw FanControlError(message: "温度需在 40–95°C 之间，且至少相差 10°C。") }
         guard !recoveryPending else { throw FanControlError(message: "仍在恢复系统控制，请稍后再试。") }
         self.fullSpeed = fullSpeed
         if active {
-            self.curve = curve; heartbeat = now
-            do { try apply(now: now) } catch { stop(reason: error.localizedDescription); throw error }
+            guard checkLease(at: now) else { throw FanControlError(message: message) }
+            self.curve = curve; lease.start(at: now)
+            do { try apply(now: now, thermalState: thermalState) } catch { stop(reason: error.localizedDescription); throw error }
             return
         }
-        let initial = try hardware.sample(requiredKeys: nil)
+        let started = clock()
+        let initial = try measured("initial") { try hardware.sample(requiredKeys: nil) }
+        guard clock() - started < Self.hardwareTimeout else { throw FanControlError(message: "首次读取硬件超时") }
         guard initial.fans.allSatisfy({ $0.mode == 0 || $0.mode == 3 }) else {
             throw FanControlError(message: "风扇已处于手动模式，请先在其他控速软件中恢复自动模式并退出。")
         }
         let ids = initial.fans.map(\.id)
         try saveOwned(ids) // Journal before the first hardware mutation.
         owned = ids; keys = initial.temperatures.keys.sorted(); self.curve = curve
-        filter = FanTemperatureFilter(); commandedRPM = [:]; responseSince = [:]; heartbeat = now; active = true
-        do { try apply(now: now) }
+        filter = FanTemperatureFilter(); commandedRPM = [:]; responseSince = [:]; lease.start(at: now); active = true
+        let elapsed = clock() - started
+        do {
+            guard elapsed < Self.hardwareTimeout else { throw FanControlError(message: "温控初始化超时") }
+            try apply(now: now + elapsed, thermalState: thermalState)
+        }
         catch { stop(reason: error.localizedDescription); throw error }
     }
-    func renew(now: TimeInterval) {
-        guard active, checkLease(at: now) else { return }
-        heartbeat = now
-    }
     private func checkLease(at now: TimeInterval) -> Bool {
-        guard now >= heartbeat, now - heartbeat < Self.leaseDuration else {
-            stop(reason: "温控连接超时，已请求恢复系统自动控制。")
+        guard lease.valid(at: now) else {
+            stop(reason: lease.failureReason)
             return false
         }
         return true
     }
-    func tick(now: TimeInterval, thermalOK: Bool) {
+    func tick(now: TimeInterval, thermalState: ProcessInfo.ThermalState) {
         if recoveryPending { stop(reason: message); return }
         guard active else { return }
         guard checkLease(at: now) else { return }
-        guard thermalOK else { stop(reason: "系统热压力升高，已请求恢复系统自动控制。"); return }
-        do { try apply(now: now) } catch { stop(reason: error.localizedDescription) }
+        guard thermalState == .nominal || thermalState == .fair else { stop(reason: "系统热压力严重，已请求恢复系统自动控制。"); return }
+        do { try apply(now: now, thermalState: thermalState) } catch { stop(reason: error.localizedDescription) }
     }
-    private func apply(now: TimeInterval) throws {
-        let value = try hardware.sample(requiredKeys: keys)
+    private func apply(now: TimeInterval, thermalState: ProcessInfo.ThermalState) throws {
+        let started = clock()
+        func checkDeadline() throws {
+            let elapsed = clock() - started
+            guard elapsed < Self.hardwareTimeout else { throw FanControlError(message: "硬件读写超时") }
+            guard lease.valid(at: now + elapsed) else { throw FanControlError(message: "温控连接已失效") }
+        }
+        let value = try measured("read") { try hardware.sample(requiredKeys: keys) }
+        try checkDeadline()
         guard Set(value.temperatures.keys) == Set(keys), !keys.isEmpty,
               value.temperatures.values.allSatisfy({ $0.isFinite && (1...125).contains($0) }),
               value.fans.map(\.id) == owned,
@@ -133,7 +216,7 @@ final class FanEngine {
         let temperature = filter.update(maximum, now: now)
         for fan in value.fans {
             guard fan.minimum > 0, fan.maximum > fan.minimum, fan.maximum <= 20000 else { throw FanControlError(message: "无效风扇转速范围。") }
-            let target = fullSpeed ? fan.maximum : curve.rpm(temperature: temperature, minimum: fan.minimum, maximum: fan.maximum).rounded()
+            let target = (fullSpeed || thermalState == .fair) ? fan.maximum : curve.rpm(temperature: temperature, minimum: fan.minimum, maximum: fan.maximum).rounded()
             // This sample can only describe the response to a previously accepted command.
             if let previous = commandedRPM[fan.id],
                abs(fan.actual - previous) <= max(300, previous * 0.2) {
@@ -146,22 +229,34 @@ final class FanEngine {
             } else if responseSince[fan.id] == nil {
                 responseSince[fan.id] = now
             }
-            try hardware.set(fan, rpm: target)
+            try checkDeadline()
+            try measured("write") { try hardware.set(fan, rpm: target) }
             commandedRPM[fan.id] = target
         }
-        snapshot = try hardware.sample(requiredKeys: keys)
-        snapshot?.active = true; message = fullSpeed ? "已下发各风扇最高转速" : "正在按 CPU 核心最高温度调速"; snapshot?.message = message
+        try checkDeadline()
+        snapshot = try measured("readback") { try hardware.sample(requiredKeys: keys) }
+        try checkDeadline()
+        snapshot?.active = true
+        if thermalState == .fair {
+            message = "系统轻度热压力，已下发各风扇最高转速"
+        } else {
+            message = fullSpeed ? "已下发各风扇最高转速" : "正在按 CPU 核心最高温度调速"
+        }
+        snapshot?.message = message
+        guard let snapshot, lease.publish(snapshot, at: now) else { throw FanControlError(message: "温控连接已失效") }
     }
     func stop(reason: String) {
         if active { Logger(subsystem: "local.tango.macbglive", category: "FanControl").notice("控速回退：\(reason, privacy: .public)") }
+        lease.close(reason)
         active = false; snapshot?.active = false
         guard !owned.isEmpty else { message = reason; return }
         do {
-            try hardware.restore(owned)
+            try measured("restore") { try hardware.restore(owned) }
             try saveOwned([])
             owned = []; message = reason + " · 已恢复系统自动控制"
         } catch { message = "恢复系统控制失败，正在重试：" + error.localizedDescription }
         snapshot?.message = message
+        lease.close(message)
     }
 }
 

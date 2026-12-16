@@ -36,9 +36,19 @@
 
 ## macOS 分发
 
-本机构建默认要求固定签名身份，使用 `SIGNING_IDENTITY` 或 `~/Library/Application Support/Light Tools Signing/identity.sha1` 中的证书。缺少身份时构建失败，不再静默退回 ad-hoc；临时测试包须显式设置 `ALLOW_ADHOC_SIGNING=1`，不得用这种包替换已授权安装版。
+本机构建默认要求固定签名身份，升级时沿用 `~/Applications/方寸.app` 的签名证书。首次安装读取 `~/Library/Application Support/Light Tools Signing/identity.sha1`。显式指定 `SIGNING_IDENTITY` 可切换证书，系统可能要求重新批准权限。缺少身份时构建失败，不再静默退回 ad-hoc；临时测试包须显式设置 `ALLOW_ADHOC_SIGNING=1`，不得用这种包替换已授权安装版。
 
 本地专用证书可先运行 `bash scripts/setup-local-signing.sh --prepare` 准备并检查；经用户同意后运行 `--install` 导入登录钥匙串，并仅为代码签名设置信任。证书私钥只留在本机钥匙串，不入仓库、不上传。首次从旧 ad-hoc 身份迁移到该证书仍需系统重新授权，之后保持同一证书与安装路径。此本地身份不是 Developer ID，不能宣称已公证。正式面向其他用户分发时使用稳定的 Developer ID 签名与公证；未完成时必须在发布说明中标明，不把自签名包描述为已公证。
+
+风扇助手版本由 `FanHelperIdentity.version` 独立维护，发布助手改动时同步更新。应用构建号与助手版本分开核对。本地构建在旧安装签名校验通过、助手源文件、签名、启动配置和编译环境指纹一致时复用助手。整包替换仍须等原助手交还控制并退出。
+
+温控接管后用 `defaults read local.tango.macbglive fans.confirmedSession` 核对新进程 PID、首次确认时间与 helperVersion。这个记录不能反映当前心跳状态。使用 `/usr/bin/log show --last 15m --predicate 'subsystem == "local.tango.macbglive" AND category BEGINSWITH "Fan"'` 排查通信超时、读写延迟和恢复原因。
+
+本机替换请用 `bash scripts/update.sh`（或附上已签名的候选包路径）。风扇助手在连接结束后交还系统控制，恢复成功才会退出。脚本等待助手退出再替换，旧版助手可能需要约 60 秒。超过 75 秒则取消替换并重新打开原先运行的版本。不要强制结束助手。即使构建号相同，旧进程也可能无法通过新包的 XPC 签名校验。
+
+温控已开启时，升级后用 `launchctl print system/local.tango.macbglive.fan-helper` 核对助手进程已更新，确认温控设置显示已接管、实际转速跟随目标，并检查主程序日志中没有持续的 `Received message forbidden due to code signing requirement`。若更新前方寸正在运行且温控已开启，脚本会等待新进程收到助手确认已接管的心跳。45 秒内未收到时会明确报告已安装但温控未确认，并返回非零退出码。仅验证磁盘签名无法确认运行中的助手正常。
+
+本机覆盖升级前，用 `bash scripts/check-upgrade-identity.sh "$HOME/Applications/方寸.app" "$待安装包"` 核对签名。默认本机升级构建自动执行此检查。指定其他分发证书构建的产物若用于本机覆盖升级，也须先执行。升级后开启剪贴板直接粘贴，在临时文本框里从方寸剪贴板选择一段测试文字，确认文字实际插入。若“权限检查”提示缺少辅助功能，即使系统开关已开，也应核对是否仍绑定旧签名。
 
 ## 品牌与安装路径
 

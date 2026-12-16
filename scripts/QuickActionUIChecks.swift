@@ -17,6 +17,10 @@ import CoreImage
   panel.fileIndexProvider = { emptyIndex }
   panel.commandProvider = { [QuickAction(id:"maximize",title:"最大化",keywords:"maximize",destination:.command("maximize"))] }
   panel.present()
+  let openingFrame = panel.window!.frame
+  precondition(openingFrame.height <= 120 && panel.table.enclosingScrollView!.isHidden)
+  panel.moveSelection(1)
+  precondition(panel.window!.frame.height > openingFrame.height && !panel.table.enclosingScrollView!.isHidden)
   panel.search.stringValue = "zdh"; panel.rebuild()
   precondition(panel.results.first?.id == "maximize")
   panel.commandProvider = { [QuickAction(id:"maximize",title:"最大化",destination:.command("maximize")),QuickAction(id:"other",title:"其他",destination:.command("other"))] }
@@ -298,6 +302,12 @@ import CoreImage
   let fileSettings = FileSearchSettingsView(index: fileIndex)
   fileSettings.frame = NSRect(x: 0, y: 0, width: 560, height: 230)
   fileSettings.layoutSubtreeIfNeeded()
+  let monitor = QuickActionsShortcut(defaults: defaults, purpose: .activity)
+  precondition(monitor.shortcut == QuickActionsShortcut.monitorDefault)
+  monitor.conflicts = { $0 == QuickActionsShortcut.defaultShortcut }
+  precondition(!monitor.setShortcut(QuickActionsShortcut.defaultShortcut))
+  precondition(monitor.shortcut == QuickActionsShortcut.monitorDefault)
+  precondition(monitor.setShortcut(nil) && QuickActionsShortcut(defaults: defaults, purpose: .activity).shortcut == nil)
   let shortcut = QuickActionsShortcut(defaults:defaults)
   shortcut.conflicts = { _ in true }
   precondition(!shortcut.setShortcut(QuickActionsShortcut.defaultShortcut))

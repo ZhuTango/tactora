@@ -120,6 +120,10 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         guard (client as? NSSearchField) === search else { return nil }
         return pasteEditor
     }
+    private static let panelWidth: CGFloat = 768
+    private let scroll = NSScrollView()
+    private let suggestions = NSButton()
+    private var showsSuggestions = false
     private let scopeButton = NSButton()
     private let favorite = NSButton()
     private let feedback = NSTextField(labelWithString: "")
@@ -152,7 +156,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
     init(defaults: UserDefaults = .standard, currencyRates: CurrencyRates? = nil) {
         self.currencyRates = currencyRates ?? CurrencyRates(defaults: defaults)
         history = QuickActionHistory(defaults: defaults)
-        let panel = QuickActionsPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 254), styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
+        let panel = QuickActionsPanel(contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 114), styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = AppLanguage.english ? "Quick Actions" : "快捷操作"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
@@ -177,7 +181,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         root.state = .active
         panel.contentView = root
         search.placeholderString = AppLanguage.english ? "Search apps, actions and files…" : "搜索应用、操作与文件…"
-        search.font = .systemFont(ofSize: 17, weight: .regular)
+        search.font = .systemFont(ofSize: 20, weight: .regular)
         (search.cell as? NSSearchFieldCell)?.searchButtonCell = nil
         search.isBordered = false
         search.drawsBackground = false
@@ -193,7 +197,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         table.addTableColumn(column)
         table.headerView = nil
         table.style = .plain
-        table.rowHeight = 40
+        table.rowHeight = 46
         table.intercellSpacing = NSSize(width: 0, height: 0)
         table.backgroundColor = .clear
         table.selectionHighlightStyle = .regular
@@ -209,14 +213,13 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         }
         table.menu = fileMenu
         table.setAccessibilityLabel(AppLanguage.english ? "Available actions" : "操作结果")
-        let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
-        feedback.font = .systemFont(ofSize: 11)
+        feedback.font = .systemFont(ofSize: 12)
         feedback.textColor = .secondaryLabelColor
         feedback.lineBreakMode = .byTruncatingTail
         let settings = NSButton(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: AppLanguage.english ? "Quick Actions Settings" : "快捷操作设置")!, target: self, action: #selector(openSettings))
@@ -232,7 +235,11 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         scopeButton.target = self
         scopeButton.action = #selector(showSearchScope)
         scopeButton.isHidden = true
-        let footer = NSStackView(views: [feedback, NSView(), scopeButton, favorite, settings])
+        suggestions.title = AppLanguage.english ? "Suggestions ↓" : "常用操作 ↓"
+        suggestions.bezelStyle = .inline
+        suggestions.target = self
+        suggestions.action = #selector(expandSuggestions)
+        let footer = NSStackView(views: [feedback, NSView(), suggestions, scopeButton, favorite, settings])
         footer.spacing = 8
         for view in [search, separator, scroll, footer] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -240,9 +247,9 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         }
         NSLayoutConstraint.activate([
             search.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            search.heightAnchor.constraint(equalToConstant: 30),
+            search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            search.heightAnchor.constraint(equalToConstant: 34),
             separator.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 12),
             separator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -253,7 +260,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
             footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
-            footer.heightAnchor.constraint(equalToConstant: 20)
+            footer.heightAnchor.constraint(equalToConstant: 24)
         ])
     }
     required init?(coder: NSCoder) { fatalError("Not used") }
@@ -269,14 +276,17 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         search.isEnabled = true
         pasted = nil
         search.stringValue = ""
+        showsSuggestions = false
         commands = commandProvider?() ?? []
         rebuildAppActions()
         rebuild()
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         if let area = screen?.visibleFrame {
-            let width = min(560, area.width - 32)
-            let height = min(102 + CGFloat(max(1, min(7, results.count))) * 40, area.height - 32)
-            window.setFrame(NSRect(x: area.midX - width / 2, y: area.midY - height / 2 + min(80, (area.height - height) / 2), width: width, height: height), display: true)
+            let width = min(Self.panelWidth, area.width - 32)
+            let height = min(preferredHeight, area.height - 32)
+            let top = min(area.maxY - 16, area.midY + min(area.height * 0.28, 230))
+            window.setFrame(NSRect(x: area.midX - width / 2, y: max(area.minY + 16, top - height),
+                                   width: width, height: height), display: true)
         }
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(search)
@@ -358,16 +368,18 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         let previousFileResults = preservingSelection ? results.filter { if case .file = $0.destination { return true }; return false } : []
         let selectedID = preservingSelection && results.indices.contains(table.selectedRow) ? results[table.selectedRow].id : nil
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty { showsSuggestions = false }
         guard query.utf8.count <= TextProcessor.maximumBytes else {
             updateCurrency("")
             fileRequest += 1; fileDebounce?.cancel(); fileDebounce = nil
-            results = []; table.reloadData()
+            results = []; table.reloadData(); updateFavorite(); updateLayout()
             feedback.stringValue = AppLanguage.english ? "Input exceeds 1 MB" : "输入超过 1 MB，请缩短内容"
             return
         }
         if query.hasPrefix("/") {
             updateCurrency("")
             rebuildFiles(query, selectedID: selectedID)
+            updateLayout()
             return
         }
         fileRequest += 1; fileDebounce?.cancel(); fileDebounce = nil
@@ -451,13 +463,11 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
             table.scrollRowToVisible(selectedRow)
         }
         updateFavorite()
-        if let window, window.isVisible {
-            let available = window.screen?.visibleFrame.height ?? 800
-            let height = min(102 + CGFloat(max(1, min(7, results.count))) * 40, available - 32)
-            let frame = window.frame
-            window.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: true)
-        }
+        updateLayout()
         feedback.stringValue = results.isEmpty ? (AppLanguage.english ? "No results · Try an app name" : "没有匹配项，试试应用名或操作关键词") : (AppLanguage.english ? "↑↓ Select    ↵ Open" : "↑↓ 选择    ↵ 打开")
+        if scroll.isHidden {
+            feedback.stringValue = results.first.map { "↵   " + $0.title } ?? (AppLanguage.english ? "Type to search" : "输入关键词开始搜索")
+        }
         if currencyQuery != nil {
             switch currencyResult {
             case .success: feedback.stringValue = AppLanguage.english ? "↵ Copy amount · Reference rate" : "↵ 复制金额 · 参考汇率，非成交价"
@@ -597,11 +607,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
                     self.feedback.stringValue = status + (AppLanguage.english ? " · ⌘↵ Finder · Space Preview" : " · ⌘↵ 定位 · 空格预览")
                 }
                 self.feedback.toolTip = status + (AppLanguage.english ? " · ⌘↵ Show file · Space Preview · ⇧Space Insert space · ⌘⇧C Copy path" : " · ⌘↵ 定位文件 · 空格预览 · ⇧空格输入空格 · ⌘⇧C 复制路径")
-                if let window = self.window, window.isVisible {
-                    let height = min(102 + CGFloat(max(1, min(7, self.results.count))) * 40, (window.screen?.visibleFrame.height ?? 800) - 32)
-                    let frame = window.frame
-                    window.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: true)
-                }
+                self.updateLayout()
             }
         }
     }
@@ -613,7 +619,28 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
               (1...KeepAwake.maximumMinutes).contains(minutes) else { return nil }
         return minutes
     }
+    private var compact: Bool {
+        !showsSuggestions && search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var preferredHeight: CGFloat {
+        compact ? 114 : 114 + CGFloat(min(results.count, 7)) * table.rowHeight
+    }
+    private func updateLayout() {
+        scroll.isHidden = compact
+        suggestions.isHidden = !compact || results.isEmpty
+        guard let window, window.isVisible, let area = window.screen?.visibleFrame else { return }
+        let frame = window.frame
+        let height = min(preferredHeight, area.height - 32)
+        window.setFrame(NSRect(x: frame.minX, y: max(area.minY + 16, frame.maxY - height),
+                               width: frame.width, height: height), display: true)
+    }
+    @objc private func expandSuggestions() {
+        showsSuggestions = true
+        rebuild(preservingSelection: true)
+        window?.makeFirstResponder(search)
+    }
     func moveSelection(_ offset: Int) {
+        if compact, !results.isEmpty { expandSuggestions(); return }
         guard !results.isEmpty else { return }
         let row = max(0, min(results.count - 1, table.selectedRow + offset))
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -739,17 +766,17 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         let action = results[row]
         let icon = QuickActionIconView(action: action)
         let title = NSTextField(labelWithString: action.title)
-        title.font = .systemFont(ofSize: 13, weight: .regular)
+        title.font = .systemFont(ofSize: 15, weight: .regular)
         title.maximumNumberOfLines = 1
         title.lineBreakMode = .byTruncatingTail
-        let highlighted = NSMutableAttributedString(string: action.title, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
+        let highlighted = NSMutableAttributedString(string: action.title, attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
         let highlightQuery: String
         if case .file = action.destination {
             let input = search.stringValue
             highlightQuery = FileSearchQuery(input.hasPrefix("/") ? String(input.dropFirst()) : input).terms.joined(separator: " ")
         } else { highlightQuery = search.stringValue }
         let matchAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.boldSystemFont(ofSize: 13),
+            .font: NSFont.boldSystemFont(ofSize: 15),
             .foregroundColor: QuickActionRowView.matchColor
         ]
         for range in action.highlightRanges(highlightQuery) {
@@ -757,16 +784,21 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         }
         title.attributedStringValue = highlighted
         let detail = NSTextField(labelWithString: action.detail)
-        detail.font = .systemFont(ofSize: 11)
+        detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
         detail.maximumNumberOfLines = 1
         detail.lineBreakMode = .byTruncatingMiddle
         let labels = NSStackView(views: action.detail.isEmpty ? [title] : [title, detail])
-        labels.orientation = .vertical
-        labels.alignment = .leading
-        labels.spacing = 2
-        title.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
-        if !action.detail.isEmpty { detail.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true }
+        labels.orientation = .horizontal
+        labels.alignment = .firstBaseline
+        labels.spacing = 14
+        labels.distribution = .fill
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.alignment = .right
+        if !action.detail.isEmpty {
+            detail.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor, multiplier: 0.48).isActive = true
+        }
         let content = NSView()
         for view in [icon as NSView, labels] {
             view.translatesAutoresizingMaskIntoConstraints = false

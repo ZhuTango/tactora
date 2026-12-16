@@ -30,6 +30,23 @@ import AppKit
         }
         try await wait("first.txt", count: 1)
         precondition(index.state.watching)
+        precondition(FileSearchIndex.covered("/docs/sub/file", by: ["/docs/sub"]))
+        precondition(!FileSearchIndex.covered("/docs/sub-other/file", by: ["/docs/sub"]))
+        func cacheDate() throws -> Date {
+            try FileManager.default.attributesOfItem(atPath: cache.path)[.modificationDate] as! Date
+        }
+        let original = try cacheDate()
+        index.rebuild()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let unchanged = try cacheDate()
+        precondition(original == unchanged, "Unchanged index must not rewrite the cache")
+        for _ in 0..<20 { index.requestRecovery() }
+        for n in 0..<72 { try Data().write(to: scope.appendingPathComponent("batch-\(n).txt")) }
+        try await wait("batch-", count: 72)
+        try await Task.sleep(nanoseconds: 2_200_000_000)
+        let afterStorm = try cacheDate()
+        precondition(afterStorm == original, "Recovery burst must respect cooldown and incremental save delay")
+        print("PASS: unchanged cache, recovery cooldown and 72-path incremental batch")
         let added = scope.appendingPathComponent("added.txt")
         try Data("new".utf8).write(to: added)
         try await wait("added.txt", count: 1)

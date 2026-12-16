@@ -7,16 +7,49 @@ func registerFanHelperIfNeeded(status: SMAppService.Status, register: () throws 
     if status != .enabled && status != .requiresApproval { try register() }
 }
 
+/// SMAppService can report enabled while launchd cannot resolve the installed BundleProgram.
+enum FanLaunchDiagnostic {
+    static func needsRegistrationRepair(_ report: String) -> Bool {
+        // launchd reports the parent app build, not the signed helper version.
+        let lines = report.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        return lines.contains("spawn type = background (5)") ||
+            (lines.contains("job state = spawn failed") && lines.contains("last exit code = 78: EX_CONFIG"))
+    }
+
+    static func registrationIsBroken(label: String = FanHelperIdentity.label) -> Bool {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["print", "system/" + label]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 && needsRegistrationRepair(String(decoding: data, as: UTF8.self))
+    }
+}
+
 /// Bounded retry frequency, without a terminal retry count. No hardware writes here.
 struct FanConnectionRecovery {
     static let configurationTimeout: TimeInterval = 30
+    private var failedHandshakes = 0
     private var delay: TimeInterval = 0
     private var nextAttempt = Date.distantPast
     func canAttempt(at now: Date) -> Bool { now >= nextAttempt }
-    mutating func reset() { delay = 0; nextAttempt = .distantPast }
+    mutating func reset() { failedHandshakes = 0; delay = 0; nextAttempt = .distantPast }
     mutating func scheduleRetry(after now: Date) {
         delay = delay == 0 ? 2 : min(10, delay * 2)
         deferRetry(after: now)
+    }
+    // An invalidated connection resets the daemon's idle clock. Repeatedly
+    // contacting an old signed process can otherwise keep it alive forever.
+    @discardableResult
+    mutating func failedHandshake(at now: Date) -> Bool {
+        failedHandshakes += 1
+        guard failedHandshakes >= 3 else { deferRetry(after: now); return false }
+        failedHandshakes = 0
+        nextAttempt = now.addingTimeInterval(FanEngine.helperIdleTimeout + 5)
+        return true
     }
     mutating func deferRetry(after now: Date) {
         nextAttempt = now.addingTimeInterval(max(2, delay))
@@ -58,6 +91,7 @@ final class FanHeartbeat {
 
 @MainActor final class FanControlManager {
     private static let log = Logger(subsystem: "local.tango.macbglive", category: "FanConnection")
+    private var attemptedRegistrationRepair = false
     private var registrationUpdating = false
     private var configuring = false
     private var recovery = FanConnectionRecovery()
@@ -67,9 +101,23 @@ final class FanHeartbeat {
     private let competing: () -> Bool
     private let serviceEnabled: () -> Bool
     private let now: () -> Date
+    // App Nap can coalesce a background menu app's timers past the hardware lease.
+    // Keep only the control session responsive and continue to allow idle system sleep.
+    private var controlActivity: NSObjectProtocol?
+    private func beginControlActivity() {
+        if controlActivity == nil {
+            controlActivity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                                                                    reason: "Maintain the fan-control safety lease")
+        }
+    }
+    private func endControlActivity() {
+        if let controlActivity { ProcessInfo.processInfo.endActivity(controlActivity) }
+        controlActivity = nil
+    }
     private var connection: NSXPCConnection?
     private var timer: Timer?
     private var heartbeat: FanHeartbeat?
+    private var reportedConnection: Int?
     private var wantsFullSpeed = false
     var fullSpeed: Bool { active && wantsFullSpeed }
     var speedActionTitle: String {
@@ -187,11 +235,22 @@ final class FanHeartbeat {
             self?.sleeping = false; self?.recovery.reset()
             if self?.enabled == true { self?.connectAndConfigure() }
         } })
-        if enabled { setEnabled(true) }
+        if enabled {
+            setEnabled(true)
+            Task { @MainActor [weak self] in
+                let needsRepair = await Task.detached(priority: .utility) {
+                    FanLaunchDiagnostic.registrationIsBroken()
+                }.value
+                guard let self, needsRepair, self.enabled, !self.sleeping, !self.competing(),
+                      self.serviceEnabled(), !self.attemptedRegistrationRepair else { return }
+                self.authorize(repairBrokenRegistration: true)
+            }
+        }
     }
     private func prepareForSleep() {
         guard !sleeping else { return }
         sleeping = true
+        endControlActivity()
         warning = FanWarningState()
         guard enabled, connection != nil else { disconnect(); return }
         // Stop hardware control but keep the authenticated connection warm through dark wakes.
@@ -212,14 +271,14 @@ final class FanHeartbeat {
         generation += 1; configuring = false; heartbeat = nil
         recovery.reset()
         confirmedAt = nil
-        if !value { wantsFullSpeed = false; warning = FanWarningState(); warningPanel?.orderOut(nil) }
+        if !value { endControlActivity(); wantsFullSpeed = false; warning = FanWarningState(); warningPanel?.orderOut(nil) }
         requested = value
         preserveControlStatus = true
         ToolFeature.fans.setEnabled(value, in: defaults)
         if value { connectAndConfigure() }
         else {
             generation += 1; heartbeat = nil
-            guard let proxy = proxy() else { confirmedAt = nil; message = "已关闭；辅助服务失联时会在 6 秒租约超时后尝试恢复系统控制。"; changed(); return }
+            guard let proxy = proxy() else { confirmedAt = nil; message = "已关闭；辅助服务失联时会在 \(Int(FanEngine.leaseDuration)) 秒租约超时后尝试恢复系统控制。"; changed(); return }
             let token = generation
             proxy.configure(false, low: curve.low, high: curve.high) { [weak self] ok, status in Task { @MainActor in
                 guard let self, token == self.generation else { return }
@@ -235,7 +294,7 @@ final class FanHeartbeat {
         if enabled || requested { connectAndConfigure() }
         changed(); return true
     }
-    func authorize() {
+    func authorize(repairBrokenRegistration: Bool = false) {
         guard !registrationUpdating else { return }
         preserveControlStatus = true
         registrationUpdating = true
@@ -246,7 +305,20 @@ final class FanHeartbeat {
             guard let self else { return }
             do {
                 let service = Self.service
-                try registerFanHelperIfNeeded(status: service.status) { try service.register() }
+                if repairBrokenRegistration && service.status == .enabled {
+                    try await service.unregister()
+                    // Registration removal may take a moment to propagate through smd.
+                    for attempt in 0..<3 {
+                        do { try service.register(); break }
+                        catch {
+                            let nsError = error as NSError
+                            guard attempt < 2, nsError.domain == "SMAppServiceErrorDomain", nsError.code == 1 else { throw error }
+                            try await Task.sleep(nanoseconds: 500_000_000)
+                        }
+                    }
+                } else {
+                    try registerFanHelperIfNeeded(status: service.status) { try service.register() }
+                }
                 self.registrationUpdating = false
                 self.message = service.status == .requiresApproval ? "请在系统设置 → 通用 → 登录项中允许方寸风扇辅助服务。" : "辅助服务已注册。"
                 if self.requested { self.connectAndConfigure() }
@@ -271,6 +343,7 @@ final class FanHeartbeat {
             message = Self.service.status == .requiresApproval ? "等待系统批准风扇辅助服务。" : "请先点击“授权辅助服务”，再开启温控。"
             changed(); return
         }
+        beginControlActivity()
         do {
             if connection == nil {
                 let candidate = NSXPCConnection(machServiceName: FanHelperIdentity.label, options: .privileged)
@@ -278,8 +351,7 @@ final class FanHeartbeat {
                 candidate.setCodeSigningRequirement(try FanHelperIdentity.requirement(identifier: FanHelperIdentity.label))
                 candidate.invalidationHandler = { [weak self, weak candidate] in Task { @MainActor in
                     guard let self, let candidate, self.connection === candidate else { return }
-                    self.disconnect()
-                    self.message = "辅助服务连接中断，正在等待自动恢复。"; self.changed()
+                    self.connectionFailed("辅助服务连接中断，正在等待自动恢复。")
                 } }
                 candidate.interruptionHandler = candidate.invalidationHandler
                 connection = candidate; candidate.resume()
@@ -294,7 +366,19 @@ final class FanHeartbeat {
                 catch { return }
                 guard let self, token == self.generation, self.configuring else { return }
                 Self.log.notice("配置请求超时，重新建立温控连接")
-                self.disconnect(); self.message = "辅助服务响应超时，等待自动重连。"; self.changed()
+                let broken = await Task.detached(priority: .utility) {
+                    FanLaunchDiagnostic.registrationIsBroken()
+                }.value
+                guard token == self.generation, self.configuring else { return }
+                if broken && !self.attemptedRegistrationRepair {
+                    self.attemptedRegistrationRepair = true
+                    Self.log.notice("launchd 无法启动已登记的风扇服务，重新登记当前安装包")
+                    self.authorize(repairBrokenRegistration: true)
+                    return
+                }
+                self.disconnect()
+                self.message = broken ? "macOS 无法启动已登记的辅助服务。请重新授权并检查系统登录项。" : "辅助服务响应超时，等待自动重连。"
+                self.changed()
             }
             guard let remote = proxy() else { disconnect(); return }
             let configured: (Bool, String) -> Void = { [weak self] ok, status in
@@ -303,7 +387,7 @@ final class FanHeartbeat {
                     guard let self, token == self.generation else { return }
                     self.configureTimeout?.cancel(); self.configureTimeout = nil
                     self.configuring = false; self.confirmedAt = ok ? acknowledgedAt : nil
-                    if ok { self.recovery.reset() } else { self.heartbeat = nil }
+                    if ok { self.recovery.reset() } else { self.heartbeat = nil; self.endControlActivity() }
                     self.recovery.deferRetry(after: self.now())
                     self.message = status; self.changed()
                     if ok { self.startHeartbeat(remote: remote, token: token) }
@@ -311,18 +395,39 @@ final class FanHeartbeat {
             }
             if wantsFullSpeed { remote.configureFullSpeed(low: curve.low, high: curve.high, reply: configured) }
             else { remote.configure(true, low: curve.low, high: curve.high, reply: configured) }
-        } catch { message = error.localizedDescription; changed() }
+        } catch { disconnect(); message = error.localizedDescription; changed() }
     }
     private func startHeartbeat(remote: FanHelperProtocol, token: Int) {
         heartbeat = FanHeartbeat(send: { [weak self] done in
             let sentAt = ProcessInfo.processInfo.systemUptime
             remote.heartbeat { data, status in
+                let elapsed = ProcessInfo.processInfo.systemUptime - sentAt
                 done()
+                if elapsed >= 0.5 { Self.log.notice("心跳往返 \(elapsed, privacy: .public)s") }
                 Task { @MainActor in
                     guard let self, self.generation == token, !self.configuring else { return }
+                    // UI delivery may lag several successful background renewals.
+                    // Ignore queued stale samples without tearing down the healthy timer.
+                    guard ProcessInfo.processInfo.systemUptime - sentAt < FanEngine.hardwareTimeout,
+                          sentAt >= (self.confirmedAt ?? 0) else { return }
                     if let data, let value = try? JSONDecoder().decode(FanSnapshot.self, from: data) {
-                        self.snapshot = value; self.confirmedAt = value.active ? sentAt : nil
+                        self.snapshot = value
+                        self.confirmedAt = value.active ? sentAt : nil
+                        if self.confirmedAt != nil { self.record(value, at: self.now()) }
+                        // Only a verified helper reply can confirm an upgrade. A
+                        // read-only SMC sample or a saved preference cannot.
+                        if self.confirmedAt != nil, !value.fans.isEmpty, self.reportedConnection != token {
+                            let version = value.helperVersion ?? "legacy"
+                            Self.log.notice("温控接管 helper=\(version, privacy: .public)")
+                            if version != FanHelperIdentity.version {
+                                Self.log.error("风扇助手版本不匹配，预期 \(FanHelperIdentity.version, privacy: .public)")
+                            }
+                            self.reportedConnection = token
+                            self.defaults.set(["pid": Int(getpid()), "date": Date(), "helperVersion": version] as [String: Any],
+                                              forKey: "fans.confirmedSession")
+                        }
                     } else { self.confirmedAt = nil }
+                    if self.confirmedAt == nil { self.heartbeat = nil }
                     self.message = status; self.changed()
                 }
             }
@@ -332,35 +437,51 @@ final class FanHeartbeat {
             self.disconnect(); self.message = "辅助服务心跳超时，正在重新连接。"; self.changed()
         } })
     }
+    private func connectionFailed(_ reason: String) {
+        let duringHandshake = configuring
+        disconnect()
+        if duringHandshake && recovery.failedHandshake(at: now()) {
+            Self.log.notice("温控连接连续失败，等待辅助服务空闲退出后重试")
+            message = AppLanguage.english ? "Waiting for the fan helper to exit before retrying in about a minute." : "温控连接连续失败，等待辅助服务退出，约一分钟后自动重试。"
+        } else {
+            message = reason
+        }
+        changed()
+    }
     private func proxy() -> FanHelperProtocol? {
         let token = generation
         return connection?.remoteObjectProxyWithErrorHandler { [weak self] error in Task { @MainActor in
             guard let self, token == self.generation else { return }
-            self.disconnect(); self.message = "辅助服务无响应：" + error.localizedDescription; self.changed()
+            self.connectionFailed("辅助服务无响应：" + error.localizedDescription)
         } } as? FanHelperProtocol
+    }
+    private func record(_ value: FanSnapshot, at time: Date) {
+        guard !sleeping, let sample = FanHistorySample(time: time, snapshot: value) else { return }
+        if let last = history.last, time.timeIntervalSince(last.time) < 1 { history.removeLast() }
+        history.append(sample)
     }
     func poll() {
         guard !sleeping else { return }
         let time = now()
         history.removeAll { time.timeIntervalSince($0.time) > 900 || $0.time > time }
         checkWarning(at: time)
-        if enabled, !active, !configuring, !registrationUpdating, !sleeping,
+        if enabled, !active, heartbeat == nil, !configuring, !registrationUpdating, !sleeping,
            recovery.canAttempt(at: now()) {
             connectAndConfigure()
         }
+        // A confirmed session already delivers the helper's hardware readback.
+        guard !active || heartbeat == nil else { return }
         guard (enabled || warningsEnabled || showInMenuBar || menuVisible || shouldMonitor?() == true), !reading else { return }
         reading = true
         readQueue.async { [weak self, readSnapshot] in
             let result = Result { try readSnapshot() }
             Task { @MainActor in
                 guard let self else { return }; self.reading = false
+                guard !self.sleeping, !self.active else { return }
                 switch result {
                 case .success(var value):
-                    value.active = self.active; self.snapshot = value
-                    if !self.sleeping, let sample = FanHistorySample(time: self.now(), snapshot: value) {
-                        if let last = self.history.last, sample.time.timeIntervalSince(last.time) < 1 { self.history.removeLast() }
-                        self.history.append(sample)
-                    }
+                    value.active = false; self.snapshot = value
+                    self.record(value, at: self.now())
                     if !self.enabled && self.connection == nil && !self.preserveControlStatus { self.message = value.fans.contains { $0.mode == 1 } ? "其他程序或遗留设置正在手动控速" : "系统自动控制" }
                 case .failure(let error): if !self.active { if !self.preserveControlStatus { self.message = error.localizedDescription }; self.snapshot = nil }
                 }
@@ -370,6 +491,7 @@ final class FanHeartbeat {
     }
     func stop() { timer?.invalidate(); timer = nil; disconnect(); for token in observers { NSWorkspace.shared.notificationCenter.removeObserver(token) }; observers = [] }
     private func disconnect() {
+        endControlActivity()
         configureTimeout?.cancel(); configureTimeout = nil
         generation += 1
         let old = connection; connection = nil; old?.invalidate()

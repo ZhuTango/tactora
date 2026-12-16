@@ -8,6 +8,7 @@ import CryptoKit
     func heartbeat(reply: @escaping (Data?, String) -> Void)
 }
 enum FanHelperIdentity {
+    static let version = "2.0.0"
     static let label = "local.tango.macbglive.fan-helper"
     static let plist = label + ".plist"
     static func requirement(identifier: String) throws -> String {

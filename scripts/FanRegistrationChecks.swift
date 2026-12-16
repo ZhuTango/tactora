@@ -20,6 +20,20 @@ import ServiceManagement
   withExtendedLifetime(heartbeat) {
    for _ in 0..<3 { precondition(repeats.wait(timeout: .now() + 4) == .success, "Heartbeat must run while the main actor is occupied") }
   }
+  // An old helper resets its 60s idle clock on every rejected connection.
+  var rejected = FanConnectionRecovery()
+  let origin = Date(timeIntervalSince1970: 100)
+  for n in 0..<3 {
+   let sent = origin.addingTimeInterval(Double(n * 10))
+   rejected.scheduleRetry(after: sent)
+   let waiting = rejected.failedHandshake(at: sent.addingTimeInterval(1))
+   precondition(waiting == (n == 2))
+  }
+  let lastFailure = origin.addingTimeInterval(21)
+  precondition(!rejected.canAttempt(at: lastFailure.addingTimeInterval(60)), "Leave the old daemon a full idle interval")
+  precondition(rejected.canAttempt(at: lastFailure.addingTimeInterval(66)))
+  rejected.reset()
+  precondition(rejected.canAttempt(at: lastFailure))
   var recovery = FanConnectionRecovery()
   let start = Date(timeIntervalSince1970: 1_000)
   precondition(recovery.canAttempt(at: start))
@@ -67,6 +81,13 @@ import ServiceManagement
   otherController.setEnabled(false)
   otherController.toggleFullSpeed()
   precondition(!otherController.fullSpeed && !otherController.enabled && !otherController.active)
+  precondition(FanLaunchDiagnostic.needsRegistrationRepair("last exit code = 78: EX_CONFIG\n job state = spawn failed"))
+  precondition(!FanLaunchDiagnostic.needsRegistrationRepair("last exit code = 78: EX_CONFIG\n job state = running"))
+  precondition(!FanLaunchDiagnostic.needsRegistrationRepair("last exit code = 0\n job state = spawn failed"))
+  precondition(FanLaunchDiagnostic.needsRegistrationRepair("job state = running\n spawn type = background (5)"))
+  precondition(!FanLaunchDiagnostic.needsRegistrationRepair("job state = running\n spawn type = interactive (4)"))
+  precondition(!FanLaunchDiagnostic.needsRegistrationRepair("parent bundle version = 190\njob state = running"))
+  precondition(!FanLaunchDiagnostic.needsRegistrationRepair("parent bundle version = 191\njob state = running"))
   var registrations = 0
   for status: SMAppService.Status in [.enabled, .requiresApproval] {
    try registerFanHelperIfNeeded(status: status) { registrations += 1 }

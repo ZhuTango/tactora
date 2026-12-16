@@ -256,8 +256,8 @@ import AppKit
    }
    window.orderOut(nil)
   }
-  tool.refresh(); precondition(tool.statusItem != nil)
-  ToolFeature.calendar.setEnabled(false,in:defaults); tool.refresh(); precondition(tool.statusItem == nil)
+  tool.refresh(); precondition(!tool.statusButton.isHidden)
+  ToolFeature.calendar.setEnabled(false,in:defaults); tool.refresh(); precondition(tool.statusButton.isHidden)
   defaults.set(1,forKey:"calendar.firstWeekday"); defaults.set(true,forKey:"calendar.showWeeks")
   let restored = CalendarTool(defaults:defaults)
   precondition(restored.firstWeekday == 1 && restored.showWeeks)

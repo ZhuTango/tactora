@@ -46,6 +46,21 @@ struct ToolIconChecks {
         let active = ToolIcon.statusImage(awake: true)
         precondition(idle.isTemplate && active.isTemplate)
         precondition(idle.size.width == 18 && active.size.width == 34)
+        let segment = StatusSegment()
+        segment.frame = NSRect(x: 28, y: 0, width: 66, height: 22)
+        for expanded in [false, true, false] {
+            segment.expanded = expanded
+            let strip = NSImage(size: NSSize(width: 120, height: 22))
+            strip.lockFocus()
+            segment.draw()
+            strip.unlockFocus()
+            let mask = bitmap(strip)
+            precondition((mask.colorAt(x: 60, y: 11)!.alphaComponent > 0.1) == expanded)
+            for x in [15, 28, 93, 110] {
+                precondition(mask.colorAt(x: x, y: 11)!.alphaComponent == 0)
+            }
+        }
+        print("PASS: active segment highlight, neighboring regions and dismissal")
         let a = bitmap(idle), b = bitmap(active)
         var indicatorPixels = 0
         for y in 0..<18 {
@@ -67,6 +82,21 @@ struct ToolIconChecks {
                 } }, "Both reading rows must render")
             }
         }
+        for value in ["—", "9%", "26%", "100%"] {
+            let cpu = ToolIcon.readingsImage([("CPU", value)])
+            precondition(cpu.isTemplate && cpu.size == NSSize(width: 32, height: 22))
+        }
+        let metrics = ToolIcon.readingsImage([("52°", "2671"), ("CPU", "26%"), ("RAM", "100%")])
+        precondition(metrics.size == NSSize(width: 112, height: 22))
+        let pixels = bitmap(metrics)
+        for start in [0, 40, 80] {
+            for row in [0..<11, 11..<22] {
+                precondition(row.contains { y in (start..<(start + 32)).contains { x in
+                    pixels.colorAt(x: x, y: y)!.alphaComponent > 0.1
+                } })
+            }
+        }
+        try pixels.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/menu-readings.png"))
         let reading = bitmap(ToolIcon.fanReadingsImage("54° 2146"))
         try reading.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/fan-readings.png"))
         print("PASS: unchanged main mark, right-side awake indicator, template rendering and caching")

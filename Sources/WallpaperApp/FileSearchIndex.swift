@@ -24,6 +24,9 @@ final class FileSearchIndex: @unchecked Sendable {
     private var files: [String: IndexedFile] = [:]
     private var stream: FSEventStreamRef?
     private var pending: DispatchWorkItem?
+    private var pendingRebuild: DispatchWorkItem?
+    private var nextRecovery = DispatchTime.now()
+    private var cacheDirty = true
     private var pendingSave: DispatchWorkItem?
     private var dirty = Set<String>()
     private var observers: [NSObjectProtocol] = []
@@ -41,7 +44,16 @@ final class FileSearchIndex: @unchecked Sendable {
         if watch {
             let center = NSWorkspace.shared.notificationCenter
             for name in [NSWorkspace.didWakeNotification, NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
-                observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.rebuild() })
+                observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                    guard let self else { return }
+                    if let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL {
+                        let path = FileSearchScanner.canonicalPath(volume.path)
+                        guard self.state.roots.contains(where: {
+                            FileSearchScanner.contains($0, in: path) || FileSearchScanner.contains(path, in: $0)
+                        }) else { return }
+                    }
+                    self.requestRecovery()
+                })
             }
         }
         let initialExclusions = stateValue.exclusions
@@ -52,6 +64,7 @@ final class FileSearchIndex: @unchecked Sendable {
                let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.version == 1, saved.roots == initial, (saved.exclusions ?? []) == initialExclusions,
                saved.files.count <= FileSearchScanner.capacity {
                 self.files = Dictionary(saved.files.filter { file in initial.contains { FileSearchScanner.contains(file.path, in: $0) } }.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+                self.cacheDirty = self.files.count != saved.files.count
                 self.publish(scanning: true, next: FileSearchCatalog(Array(self.files.values)), token: 0)
             }
             self.scan(initial, full: true, token: 0)
@@ -75,13 +88,36 @@ final class FileSearchIndex: @unchecked Sendable {
     private func reconfigure(roots paths: [String], exclusions: [String]) {
         lock.lock(); stateValue.exclusions = exclusions; stateValue.scanning = true; stateValue.roots = paths; epoch += 1; let token = epoch; catalog = FileSearchCatalog([]); stateValue.count = 0; lock.unlock()
         worker.async { [weak self] in
+            self?.cacheDirty = true
             self?.files.removeAll()
             self?.scan(paths, full: true, token: token)
         }
     }
+    // Serialize recovery with scans. Never cancel a running scan for an event storm.
+    func requestRecovery() {
+        worker.async { [weak self] in
+            guard let self, self.pendingRebuild == nil else { return }
+            let work = DispatchWorkItem { [weak self] in self?.scanCurrentRoots() }
+            self.pendingRebuild = work
+            self.worker.asyncAfter(deadline: max(.now() + 2, self.nextRecovery), execute: work)
+        }
+    }
     func rebuild() {
-        lock.lock(); epoch += 1; let token = epoch; let roots = stateValue.roots; lock.unlock()
-        worker.async { [weak self] in self?.scan(roots, full: true, token: token) }
+        worker.async { [weak self] in self?.scanCurrentRoots() }
+    }
+    private func scanCurrentRoots() {
+        lock.lock(); let token = epoch; let roots = stateValue.roots; lock.unlock()
+        scan(roots, full: true, token: token)
+    }
+    // Match whole path components without comparing every file to every event.
+    static func covered(_ path: String, by scopes: Set<String>) -> Bool {
+        if scopes.contains(path) || scopes.contains("/") { return true }
+        var parent = path[...]
+        while let slash = parent.lastIndex(of: "/"), slash != parent.startIndex {
+            parent = parent[..<slash]
+            if scopes.contains(String(parent)) { return true }
+        }
+        return false
     }
     private func current(_ token: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return epoch == token }
     private func publish(scanning: Bool, next: FileSearchCatalog? = nil, revised: [String: IndexedFile]? = nil, unavailable: [String]? = nil, limited: Bool? = nil, token: Int? = nil) {
@@ -99,23 +135,37 @@ final class FileSearchIndex: @unchecked Sendable {
     private func scan(_ paths: [String], full: Bool, token: Int) {
         guard current(token) else { return }
         if full {
+            pendingRebuild?.cancel(); pendingRebuild = nil
             pending?.cancel(); pending = nil; dirty.removeAll()
             startWatcher(paths)
             publish(scanning: true, token: token)
         }
-        let retained = full ? [:] : files.filter { file in !paths.contains { FileSearchScanner.contains(file.key, in: $0) } }
-        let scanned = FileSearchScanner.scan(paths, includingEntries: Set(paths).subtracting(state.roots), excluding: state.exclusions, limit: max(0, FileSearchScanner.capacity - retained.count), cancelled: { !self.current(token) })
+        let scopes = Set(paths)
+        // A changed leaf needs only a dictionary lookup. Walk existing keys only
+        // when replacing a directory, whose descendants may have disappeared.
+        let directories = scopes.filter { files[$0]?.directory == true }
+        var affected = full ? Set(files.keys) : scopes
+        if !full && !directories.isEmpty {
+            for path in files.keys where Self.covered(path, by: directories) { affected.insert(path) }
+        }
+        let retainedCount = full ? 0 : files.count - affected.lazy.filter { self.files[$0] != nil }.count
+        let scanned = FileSearchScanner.scan(paths, includingEntries: scopes.subtracting(state.roots), excluding: state.exclusions, limit: max(0, FileSearchScanner.capacity - retainedCount), cancelled: { !self.current(token) })
         guard current(token) else { return }
-        var revised = retained
         var changed: [IndexedFile] = []
         for file in scanned.files {
-            revised[file.path] = file
+            affected.remove(file.path)
             if files[file.path] != file { changed.append(file) }
         }
-        let removed = files.keys.filter { revised[$0] == nil }
+        let removed = affected.filter { files[$0] != nil }
+        var revised = files
+        for path in removed { revised.removeValue(forKey: path) }
+        for file in changed { revised[file.path] = file }
         lock.lock(); var next = catalog; lock.unlock()
-        next.update(changed, removing: removed)
+        next.update(changed, removing: Array(removed))
         publish(scanning: false, next: next, revised: revised, unavailable: (full ? [] : state.unavailable.filter { problem in !paths.contains { FileSearchScanner.contains(problem, in: $0) } }) + scanned.unavailable, limited: scanned.limited || (!full && state.limited), token: token)
+        if full { nextRecovery = .now() + 60 }
+        cacheDirty = cacheDirty || !changed.isEmpty || !removed.isEmpty
+        guard cacheDirty else { return }
         pendingSave?.cancel()
         if full { saveCache(token: token) }
         else {
@@ -126,7 +176,7 @@ final class FileSearchIndex: @unchecked Sendable {
     }
     private func saveCache(token: Int) {
         lock.lock()
-        guard epoch == token else { lock.unlock(); return }
+        guard cacheDirty, epoch == token else { lock.unlock(); return }
         let roots = stateValue.roots
         let exclusions = stateValue.exclusions
         lock.unlock()
@@ -135,6 +185,7 @@ final class FileSearchIndex: @unchecked Sendable {
             try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(saved).write(to: cacheURL, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cacheURL.path)
+            cacheDirty = false
         } catch { /* The in-memory index remains usable if cache storage fails. */ }
     }
     func search(_ text: String, limit: Int = 80, completion: @escaping ([IndexedFile], State) -> Void) {
@@ -153,8 +204,10 @@ final class FileSearchIndex: @unchecked Sendable {
             guard let info else { return }
             let index = Unmanaged<FileSearchIndex>.fromOpaque(info).takeUnretainedValue()
             let strings = unsafeBitCast(paths, to: NSArray.self) as! [String]
-            let resetFlags = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged)
-            if (0..<count).contains(where: { flags[$0] & resetFlags != 0 }) { index.rebuild(); return }
+            let resetFlags = FSEventStreamEventFlags(kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged)
+            if (0..<count).contains(where: { flags[$0] & resetFlags != 0 }) { index.requestRecovery() }
+            // MustScanSubDirs is scoped to the reported subtree. Even after dropped
+            // events keep processing known paths while the catch-up scan waits.
             index.handleChanges(strings)
         }, &context, roots as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5, flags)
         if let stream {
@@ -181,7 +234,8 @@ final class FileSearchIndex: @unchecked Sendable {
                 }
                 target = (target as NSString).appendingPathComponent(component)
             }
-            dirty.insert(target)
+            if target == root { requestRecovery() }
+            else { dirty.insert(target) }
         }
         guard !dirty.isEmpty else { return }
         guard pending == nil else { return }
@@ -189,12 +243,14 @@ final class FileSearchIndex: @unchecked Sendable {
             guard let self else { return }
             self.pending = nil
             // Keep the event path itself: resolving a newly created symlink could leave the scope.
-            let sorted = self.dirty.sorted { $0.count < $1.count }
-            var paths: [String] = []
-            for path in sorted where !paths.contains(where: { FileSearchScanner.contains(path, in: $0) }) { paths.append(path) }
+            var scopes = Set<String>()
+            for path in self.dirty.sorted(by: { $0.count < $1.count }) where !Self.covered(path, by: scopes) {
+                scopes.insert(path)
+            }
+            let paths = scopes.sorted()
             self.dirty.removeAll()
             self.lock.lock(); let token = self.epoch; self.lock.unlock()
-            self.scan(paths.count > 64 ? self.state.roots : paths, full: false, token: token)
+            self.scan(paths, full: false, token: token)
         }
         pending = work
         worker.asyncAfter(deadline: .now() + 0.7, execute: work)

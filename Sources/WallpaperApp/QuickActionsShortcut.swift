@@ -4,6 +4,11 @@ import Carbon
 @MainActor
 final class QuickActionsShortcut {
     static let defaultShortcut = ClipboardShortcut(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), label: "⌃⌥Space")
+    static let monitorDefault = ClipboardShortcut(keyCode: UInt32(kVK_ANSI_M), modifiers: UInt32(controlKey | optionKey), label: "⌃⌥M")
+    enum Purpose: String { case quickActions, activity }
+    private let purpose: Purpose
+    private var key: String { purpose.rawValue + ".shortcut" }
+    private var fallback: ClipboardShortcut { purpose == .activity ? Self.monitorDefault : Self.defaultShortcut }
     private let defaults: UserDefaults
     private let hotkey = GlobalClipboardShortcut()
     var conflicts: ((ClipboardShortcut) -> Bool)?
@@ -11,12 +16,13 @@ final class QuickActionsShortcut {
     var onChange: (() -> Void)?
     private(set) var status = ""
     var shortcut: ClipboardShortcut? {
-        if defaults.bool(forKey: "quickActions.shortcutCleared") { return nil }
-        guard let data = defaults.data(forKey: "quickActions.shortcut"),
-              let value = try? JSONDecoder().decode(ClipboardShortcut.self, from: data), value.isValid else { return Self.defaultShortcut }
+        if defaults.bool(forKey: key + "Cleared") { return nil }
+        guard let data = defaults.data(forKey: key),
+              let value = try? JSONDecoder().decode(ClipboardShortcut.self, from: data), value.isValid else { return fallback }
         return value
     }
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, purpose: Purpose = .quickActions) {
+        self.purpose = purpose
         self.defaults = defaults
         hotkey.action = { [weak self] in self?.onOpen?() }
     }
@@ -30,12 +36,12 @@ final class QuickActionsShortcut {
                 onChange?()
                 return false
             }
-            defaults.set(try? JSONEncoder().encode(value), forKey: "quickActions.shortcut")
+            defaults.set(try? JSONEncoder().encode(value), forKey: key)
         } else {
             hotkey.unregister()
-            defaults.removeObject(forKey: "quickActions.shortcut")
+            defaults.removeObject(forKey: key)
         }
-        defaults.set(value == nil, forKey: "quickActions.shortcutCleared")
+        defaults.set(value == nil, forKey: key + "Cleared")
         status = ""
         onChange?()
         return true
@@ -52,9 +58,12 @@ final class QuickActionsShortcut {
 @MainActor
 final class QuickActionsSettingsView: NSView {
     private let manager: QuickActionsShortcut
+    private let monitor: QuickActionsShortcut?
+    private let monitorRecorder = SwitcherShortcutRecorder(frame: .zero)
     private let recorder = SwitcherShortcutRecorder(frame: .zero)
     private let status = NSTextField(wrappingLabelWithString: "")
-    init(manager: QuickActionsShortcut) {
+    init(manager: QuickActionsShortcut, monitor: QuickActionsShortcut? = nil) {
+        self.monitor = monitor
         self.manager = manager
         super.init(frame: .zero)
         let heading = NSTextField(labelWithString: AppLanguage.english ? "Quick Actions" : "快捷操作")
@@ -77,10 +86,27 @@ final class QuickActionsSettingsView: NSView {
         note.textColor = .secondaryLabelColor
         let open = NSButton(title: AppLanguage.english ? "Open Quick Actions" : "打开快捷操作", target: self, action: #selector(openPanel))
         let fileSettings = FileSearchSettingsView()
-        let stack = NSStackView(views: [heading, hint, row, note, open, status, fileSettings])
+        var views: [NSView] = [heading, hint, row]
+        if let monitor {
+            let title = AppLanguage.english ? "System Monitor" : "系统监控"
+            monitorRecorder.identifier = NSUserInterfaceItemIdentifier("activity.shortcut")
+            monitorRecorder.setAccessibilityLabel(title)
+            monitorRecorder.widthAnchor.constraint(equalToConstant: 170).isActive = true
+            monitorRecorder.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            monitorRecorder.onRecord = { [weak self] value in
+                _ = monitor.setShortcut(value)
+                self?.refresh()
+            }
+            let restore = NSButton(title: reset.title, target: self, action: #selector(resetMonitor))
+            let monitorRow = NSStackView(views: [NSTextField(labelWithString: title), monitorRecorder, restore])
+            monitorRow.spacing = 16
+            views.append(monitorRow)
+        }
+        views += [note, open, status, fileSettings]
+        let stack = NSStackView(views: views)
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 20
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -97,8 +123,14 @@ final class QuickActionsSettingsView: NSView {
     required init?(coder: NSCoder) { fatalError("Not used") }
     func refresh() {
         if !recorder.isRecording { recorder.title = manager.shortcut?.label ?? (AppLanguage.english ? "Click to record" : "点击录入") }
-        status.stringValue = manager.status
+        if !monitorRecorder.isRecording { monitorRecorder.title = monitor?.shortcut?.label ?? (AppLanguage.english ? "Click to record" : "点击录入") }
+        var messages = [manager.status]
+        if let monitor, !monitor.status.isEmpty {
+            messages.append((AppLanguage.english ? "System Monitor · " : "系统监控 · ") + monitor.status)
+        }
+        status.stringValue = messages.filter { !$0.isEmpty }.joined(separator: "\n")
     }
+    @objc private func resetMonitor() { _ = monitor?.setShortcut(QuickActionsShortcut.monitorDefault); refresh() }
     @objc private func resetShortcut() { _ = manager.setShortcut(QuickActionsShortcut.defaultShortcut); refresh() }
     @objc private func openPanel() { manager.onOpen?() }
 }

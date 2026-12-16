@@ -3,7 +3,7 @@ import AppKit
 @MainActor
 final class CalendarTool: NSObject, NSPopoverDelegate {
     let defaults: UserDefaults
-    private(set) var statusItem: NSStatusItem?
+    let statusButton = StatusSegment()
     private let popover = NSPopover()
     private lazy var notesStore = CalendarNotesStore(fileURL: CalendarNotesStore.defaultURL)
     private var outsideMonitors: [Any] = []
@@ -24,9 +24,8 @@ final class CalendarTool: NSObject, NSPopoverDelegate {
     func refresh() {
         stop()
         guard ToolFeature.calendar.isEnabled(in: defaults) else { return }
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem = item
-        item.button?.target = self; item.button?.action = #selector(toggle)
+        statusButton.click = { [weak self] in self?.toggle() }
+        statusButton.segmentWidth = 28
         for name in [Notification.Name.NSCalendarDayChanged, NSNotification.Name.NSSystemTimeZoneDidChange, NSLocale.currentLocaleDidChangeNotification, NSNotification.Name.NSSystemClockDidChange] {
             watch(.default, name)
         }
@@ -66,13 +65,13 @@ final class CalendarTool: NSObject, NSPopoverDelegate {
         return image
     }
     private func updateDate() {
-        guard let statusItem, let button = statusItem.button else { return }
+        let button = statusButton
         let now = Date(), model = CalendarMonth(containing: now, firstWeekday: firstWeekday)
-        ToolIcon.setStatusImage(Self.dateIcon(day: model.calendar.component(.day, from: now)), on: statusItem)
+        button.image = Self.dateIcon(day: model.calendar.component(.day, from: now))
         let formatter = DateFormatter(); formatter.locale = AppLanguage.english ? Locale(identifier: "en_US") : Locale(identifier: "zh_CN")
         formatter.calendar = model.calendar; formatter.dateStyle = .full
-        button.toolTip = formatter.string(from: now)
-        button.setAccessibilityLabel((AppLanguage.english ? "Calendar, " : "日历，") + formatter.string(from: now))
+        button.toolTip = (AppLanguage.english ? "Calendar, " : "日历，") + formatter.string(from: now)
+        button.onChange()
         (popover.contentViewController?.view as? CalendarPanel)?.reload()
         midnight?.invalidate()
         let next = model.calendar.date(byAdding: .day, value: 1, to: model.calendar.startOfDay(for: now))!
@@ -88,7 +87,8 @@ final class CalendarTool: NSObject, NSPopoverDelegate {
     }
     func showToday() { closeCalendar(); toggle() }
     @objc func toggle() {
-        guard ToolFeature.calendar.isEnabled(in: defaults), let button = statusItem?.button else { return }
+        guard ToolFeature.calendar.isEnabled(in: defaults), !statusButton.isHidden else { return }
+        guard let button = statusButton.host else { return }
         if popover.isShown { closeCalendar(); return }
         let panel = CalendarPanel(firstWeekday: firstWeekday, showWeeks: showWeeks, showHolidays: showHolidays, notesEnabled: notesEnabled, notesStore: notesStore)
         panel.onSizeChange = { [weak self] size in self?.popover.contentSize = size }
@@ -97,12 +97,13 @@ final class CalendarTool: NSObject, NSPopoverDelegate {
         let controller = NSViewController(); controller.view = panel
         popover.contentViewController = controller
         popover.contentSize = panel.frame.size
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.show(relativeTo: statusButton.frame, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         panel.window?.makeFirstResponder(panel)
         monitorOutsideClicks()
     }
-    private func closeCalendar() {
+    func closeCalendar() {
+        guard popover.isShown else { return }
         clearOutsideMonitors()
         (popover.contentViewController?.view as? CalendarPanel)?.dismissNotes()
         popover.close()
@@ -113,7 +114,7 @@ final class CalendarTool: NSObject, NSPopoverDelegate {
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
             guard let self else { return event }
             let calendar = self.popover.contentViewController?.view as? CalendarPanel
-            if calendar?.containsCalendarWindow(event.window) != true && event.window !== self.statusItem?.button?.window {
+            if calendar?.containsCalendarWindow(event.window) != true && event.window !== self.statusButton.host?.window {
                 self.closeCalendar()
             }
             return event
@@ -126,7 +127,12 @@ final class CalendarTool: NSObject, NSPopoverDelegate {
         outsideMonitors.forEach { NSEvent.removeMonitor($0) }
         outsideMonitors.removeAll()
     }
+    func popoverWillShow(_ notification: Notification) {
+        statusButton.expanded = true
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        statusButton.expanded = false
         clearOutsideMonitors()
         (popover.contentViewController?.view as? CalendarPanel)?.dismissNotes()
     }
@@ -136,8 +142,7 @@ final class CalendarTool: NSObject, NSPopoverDelegate {
         midnight?.invalidate(); midnight = nil
         for (center, token) in observers { center.removeObserver(token) }
         observers.removeAll()
-        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
-        statusItem = nil
+        statusButton.segmentWidth = 0
     }
 }
 

@@ -6,7 +6,51 @@ import UniformTypeIdentifiers
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var controller: WallpaperController!
     private var statusItem: NSStatusItem!
-    private var fanStatusItem: NSStatusItem?
+    private let mainButton = StatusSegment()
+    private let fanButton = StatusSegment()
+    private var segments: [StatusSegment] { [mainButton, calendarTool.statusButton, fanButton, activityWindow.statusButton] }
+
+    private func layoutStatus() {
+        guard let host = statusItem?.button else { return }
+        let width = segments.reduce(CGFloat.zero) { $0 + $1.segmentWidth }
+        if statusItem.length != width { statusItem.length = width }
+        let visible = segments.filter { !$0.isHidden }
+        var x: CGFloat = 0
+        for segment in visible {
+            segment.frame = NSRect(x: x, y: 0, width: segment.segmentWidth, height: 22)
+            x += segment.segmentWidth
+        }
+        let image = NSImage(size: NSSize(width: width, height: 22))
+        image.lockFocus()
+        visible.forEach { $0.draw() }
+        image.unlockFocus()
+        image.isTemplate = true
+        host.image = image
+        host.setAccessibilityExpanded(visible.contains { $0.expanded })
+        host.toolTip = visible.map(\.toolTip).joined(separator: "\n")
+        host.setAccessibilityLabel(visible.map { String($0.toolTip.prefix { !$0.isNewline }) }.joined(separator: " · "))
+    }
+
+    @objc private func clickStatus() {
+        guard let host = statusItem.button else { return }
+        // macOS may synthesize a status-item action at the center of the
+        // entire button. Resolve the pointer in screen coordinates instead.
+        guard let window = host.window else { return }
+        let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+        let x = NSEvent.mouseLocation.x - bounds.midX + statusItem.length / 2
+        let segment = segments.first { !$0.isHidden && x < $0.frame.maxX } ?? mainButton
+        if segment !== calendarTool.statusButton { calendarTool.closeCalendar() }
+        if segment !== activityWindow.statusButton { activityWindow.closeQuickPanel() }
+        segment.click()
+    }
+
+    private func openMainMenu() {
+        guard let host = statusItem.button else { return }
+        mainButton.expanded = true
+        defer { mainButton.expanded = false }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: host.isFlipped ? host.bounds.height : 0), in: host)
+    }
+
     private var fanStatusTitle: String?
     private let menu = ToolStatusMenu()
     private let backgroundMenu = NSMenu()
@@ -19,13 +63,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let windowManager = WindowManager()
     private let lidDisplaySleep = LidDisplaySleep()
     private let keepAwake = KeepAwake()
+    private let onlineUpdate = OnlineUpdate()
+    private let permissions = UpgradePermissions()
     private let keyboardManager = KeyboardManager()
     private let calendarTool = CalendarTool()
+    private let activityWindow = ActivityWindow()
+    @objc private func showActivity() { activityWindow.present() }
     private let fanControl = FanControlManager()
     private var ocr: OCRManager!
     private let screenshots = ScreenshotManager()
     private var textWindow: TextProcessingWindow?
     private let textShortcut = TextToolsShortcut()
+    private let monitorShortcut = QuickActionsShortcut(purpose: .activity)
     private let quickShortcut = QuickActionsShortcut()
     private var quickWindow: QuickActionsWindow?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -44,10 +93,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             UserDefaults.standard.object(forKey: "pauseWhenCovered") as? Bool ?? true, legacyDefaults: .standard)
         NSApp.applicationIconImage = ToolIcon.appImage(size: 256)
         keepAwake.onChange = { [weak self] in self?.updateMenu() }
-        keyboardManager.start()
+        permissions.openKeyboard = { [weak self] in self?.showKeyboardSettings() }
+        permissions.openFans = { [weak self] in self?.showFanSettings() }
+        permissions.keyboardWanted = { [weak self] in
+            ToolFeature.keyboard.isEnabled() && (UserDefaults.standard.object(forKey: KeyboardHelperBridge.registrationKey) != nil ||
+                self?.keyboardManager.controller.profiles.contains(where: { $0.disableBuiltIn }) == true)
+        }
+        activityWindow.fanReading = { [weak self] in
+            guard let fan = self?.fanControl, let snapshot = fan.snapshot,
+                  let time = fan.history.last?.time, abs(time.timeIntervalSinceNow) < 6 else { return nil }
+            return ActivityThermals(temperature: snapshot.maximumTemperature,
+                                    rpm: snapshot.fans.sorted { $0.id < $1.id }.map { Int($0.actual.rounded()) },
+                                    controlled: fan.active)
+        }
+        activityWindow.showFans = { [weak self] in self?.showFanSettings() }
+        activityWindow.showAwake = { [weak self] in self?.showClipboardSettings(); self?.clipboardSettings?.selectSection("awake") }
+        activityWindow.configurePanel { [weak self] in self?.monitorShortcut.shortcut?.label }
+        activityWindow.start()
         fanControl.onTelemetryChange = { [weak self] in self?.updateFanMenuReading() }
         fanControl.onDisplayChange = { [weak self] in self?.updateMenu(); self?.updateFanMenuReading() }
-        fanControl.start()
+        Task {
+            async let keyboard: Void = self.startKeyboardAfterUpgrade()
+            async let fans: Void = self.startFansAfterUpgrade()
+            _ = await (keyboard, fans)
+            self.permissions.finishedStartup()
+        }
         updateFanMenuReading()
         calendarTool.onSettings = { [weak self] in self?.showClipboardSettings(); self?.clipboardSettings?.selectSection("calendar") }
         calendarTool.refresh()
@@ -59,12 +129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         clipboardShortcut.action = { [weak self] in self?.showClipboard() }
         shortcutRegistered = ToolFeature.clipboard.isEnabled() && clipboardShortcut.register()
         appSwitcher = AppSwitcher(start: ToolFeature.apps.isEnabled())
-        appSwitcher.conflicts = { [weak self] in self?.quickShortcut.contains($0) == true || self?.screenshots.contains($0) == true }
+        appSwitcher.conflicts = { [weak self] in self?.monitorShortcut.contains($0) == true || self?.quickShortcut.contains($0) == true || self?.screenshots.contains($0) == true }
         appSwitcher.setFeatureEnabled(ToolFeature.apps.isEnabled())
         ocr = OCRManager(store: clipboard)
         ocr.conflicts = { [weak self] value in
             let clipboard = ClipboardShortcut.saved()
-            return self?.screenshots.contains(value) == true || self?.quickShortcut.contains(value) == true || (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
+            return self?.screenshots.contains(value) == true || self?.monitorShortcut.contains(value) == true || self?.quickShortcut.contains(value) == true || (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
                 || TextToolsShortcut.savedContains(value)
                 || self?.appSwitcher.containsShortcut(value) == true || self?.windowManager.contains(value) == true
         }
@@ -72,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ocr.onShowHistory = { [weak self] in self?.presentClipboard() }
         windowManager.conflicts = { [weak self] value in
             let clipboard = ClipboardShortcut.saved()
-            return self?.screenshots.contains(value) == true || self?.quickShortcut.contains(value) == true || (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
+            return self?.screenshots.contains(value) == true || self?.monitorShortcut.contains(value) == true || self?.quickShortcut.contains(value) == true || (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
                 || OCRManager.savedContains(value) || TextToolsShortcut.savedContains(value)
                 || self?.appSwitcher.bindings.values.contains(where: { $0.shortcut?.keyCode == value.keyCode && $0.shortcut?.modifiers == value.modifiers }) == true
         }
@@ -80,19 +150,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ocr.refreshEnabled()
         textShortcut.conflicts = { [weak self] value in
             let clipboard = ClipboardShortcut.saved()
-            return self?.screenshots.contains(value) == true || self?.quickShortcut.contains(value) == true || (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
+            return self?.screenshots.contains(value) == true || self?.monitorShortcut.contains(value) == true || self?.quickShortcut.contains(value) == true || (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
                 || OCRManager.savedContains(value) || self?.windowManager.contains(value) == true
                 || self?.appSwitcher.containsShortcut(value) == true
         }
         textShortcut.onOpen = { [weak self] in self?.showTextTools() }
         textShortcut.refreshEnabled()
-        quickShortcut.conflicts = { [weak self] value in
+        let sharedConflicts: (ClipboardShortcut) -> Bool = { [weak self] value in
             guard let self else { return true }
             let clipboard = ClipboardShortcut.saved()
             return (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
                 || self.appSwitcher.containsShortcut(value) || self.windowManager.contains(value)
                 || OCRManager.savedContains(value) || TextToolsShortcut.savedContains(value) || self.screenshots.contains(value)
         }
+        quickShortcut.conflicts = { [weak self] in sharedConflicts($0) || self?.monitorShortcut.contains($0) == true }
+        monitorShortcut.conflicts = { [weak self] in sharedConflicts($0) || self?.quickShortcut.contains($0) == true }
+        monitorShortcut.onOpen = { [weak self] in self?.showActivity() }
+        monitorShortcut.onChange = { [weak self] in self?.updateMenu() }
+        monitorShortcut.start()
         quickShortcut.onOpen = { [weak self] in self?.showQuickActions() }
         quickShortcut.onChange = { [weak self] in self?.updateMenu() }
         quickShortcut.start()
@@ -100,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return true }
             let clipboard = ClipboardShortcut.saved()
             return (clipboard.keyCode == value.keyCode && clipboard.modifiers == value.modifiers)
-                || self.quickShortcut.contains(value) || OCRManager.savedContains(value)
+                || self.monitorShortcut.contains(value) || self.quickShortcut.contains(value) || OCRManager.savedContains(value)
                 || TextToolsShortcut.savedContains(value) || self.appSwitcher.containsShortcut(value)
                 || self.windowManager.contains(value)
         }
@@ -112,11 +187,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenshots.onOCR = { [weak self] data in self?.ocr.recognizeScreenshot(data) }
         screenshots.refreshEnabled()
         controller.setFeatureEnabled(ToolFeature.wallpaper.isEnabled())
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        ToolIcon.setStatusImage(ToolIcon.statusImage(awake: false), on: statusItem)
-        statusItem.button?.toolTip = "方寸 · 背景与剪贴板"
+        statusItem = NSStatusBar.system.statusItem(withLength: 28)
+        statusItem.autosaveName = "TactoraGroupedTools"
+        statusItem.button?.setAccessibilityLabel("方寸")
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(clickStatus)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        // The entire strip is one native button. Only highlight a segment
+        // while its attached menu or popover is open.
+        (statusItem.button?.cell as? NSButtonCell)?.highlightsBy = []
+        statusItem.button?.imageScaling = .scaleNone
+        mainButton.click = { [weak self] in self?.openMainMenu() }
+        mainButton.image = ToolIcon.statusImage(awake: false)
+        mainButton.segmentWidth = 28
+        fanButton.click = { [weak self] in self?.showFanSettings() }
         menu.delegate = self
-        statusItem.menu = menu
+        for segment in segments {
+            segment.host = statusItem.button
+            segment.onChange = { [weak self] in self?.layoutStatus() }
+        }
+        layoutStatus()
         controller.policy.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         controller.onChange = { [weak self] in self?.updateMenu() }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification) { $0.controller.policy.displayAsleep = true }
@@ -141,6 +231,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showWindowSettings()
         }
     }
+
+    private func startKeyboardAfterUpgrade() async {
+        await permissions.reconcile(label: KeyboardHelperIdentity.label, service: KeyboardHelperBridge.service, wanted: permissions.keyboardWanted())
+        keyboardManager.start()
+    }
+
+    private func startFansAfterUpgrade() async {
+        await permissions.reconcile(label: FanHelperIdentity.label, service: FanControlManager.service, wanted: fanControl.enabled)
+        fanControl.start()
+    }
+
+    @objc private func showPermissions() { permissions.show() }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name,
                          action: @escaping @MainActor (AppDelegate) -> Void) {
@@ -181,22 +283,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.items.first { $0.identifier?.rawValue == "fans.menu-reading" }?.title = fanControl.menuTitle
         #if arch(arm64)
         if fanControl.showInMenuBar {
-            if fanStatusItem == nil {
-                fanStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                fanStatusItem?.autosaveName = "TactoraFanReadings"
-                fanStatusItem?.button?.target = self
-                fanStatusItem?.button?.action = #selector(showFanSettings)
-                fanStatusTitle = nil
-            }
             let title = fanControl.statusBarTitle
-            if let item = fanStatusItem, fanStatusTitle != title {
-                ToolIcon.setStatusImage(ToolIcon.fanReadingsImage(title), on: item)
+            if fanStatusTitle != title {
+                fanButton.image = ToolIcon.fanReadingsImage(title)
                 fanStatusTitle = title
             }
-            fanStatusItem?.button?.toolTip = fanControl.statusBarDetails
-            fanStatusItem?.button?.setAccessibilityLabel(fanControl.statusBarDetails)
-        } else if let item = fanStatusItem {
-            NSStatusBar.system.removeStatusItem(item); fanStatusItem = nil; fanStatusTitle = nil
+            fanButton.toolTip = fanControl.statusBarDetails
+            fanButton.segmentWidth = 40
+        } else {
+            fanButton.segmentWidth = 0
         }
         #endif
     }
@@ -208,9 +303,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateMenu() {
         guard controller != nil, clipboard != nil else { return }
         let awake = ToolFeature.awake.isEnabled() && keepAwake.active
-        if let statusItem { ToolIcon.setStatusImage(ToolIcon.statusImage(awake: awake), on: statusItem) }
-        statusItem?.button?.toolTip = awake ? "方寸 · " + keepAwake.status : "方寸 · 防休眠未开启"
-        statusItem?.button?.setAccessibilityLabel(awake ? "方寸 · 防休眠已开启" : "方寸 · 防休眠未开启")
+        mainButton.image = ToolIcon.statusImage(awake: awake)
+        mainButton.toolTip = awake ? "方寸 · " + keepAwake.status : "方寸 · 防休眠未开启"
+        mainButton.segmentWidth = awake ? 44 : 28
         backgroundMenu.removeAllItems()
         backgroundMenu.autoenablesItems = false
         add("桌面背景 · 每屏独立配置", to: backgroundMenu)
@@ -307,6 +402,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         self.menu.addItem(.separator())
+        let activityItem = add(AppLanguage.english ? "System Monitor…" : "系统监控…", to: self.menu, action: #selector(showActivity))
+        if monitorShortcut.status.isEmpty, let shortcut = monitorShortcut.shortcut { applyShortcut(shortcut, to: activityItem) }
         #if arch(arm64)
         if fanControl.showInMenu {
         let fanEntry = add(fanControl.menuTitle, to: self.menu, action: #selector(showFanSettings))
@@ -369,6 +466,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if ToolFeature.wallpaper.isEnabled() && connected.isEmpty { add("未检测到可配置的屏幕", to: self.menu) }
         self.menu.addItem(.separator())
         add("设置…", to: self.menu, action: #selector(showSettings), key: ",")
+        add(AppLanguage.english ? "Check Permissions…" : "权限检查…", to: self.menu, action: #selector(showPermissions))
+        add(AppLanguage.english ? "Check for Updates…" : "检查更新…", to: self.menu, action: #selector(checkForUpdates))
         add("关于方寸", to: self.menu, action: #selector(about))
         add("退出", to: self.menu, action: #selector(quit), key: "q")
         ToolStatusMenu.removeEmptySeparators(from: self.menu)
@@ -476,6 +575,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+
+    @objc private func checkForUpdates() { Task { await onlineUpdate.check() } }
 
     @objc private func chooseFiles(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
@@ -734,6 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             command("clipboard", "搜索剪贴板历史", "Clipboard History", "复制 粘贴 clipboard", "doc.on.clipboard", feature: .clipboard),
             command("text", "文本处理", "Text Tools", "JSON 时间戳 timestamp 格式化 对比", "text.alignleft", feature: .text),
             command("today", "今天的日期事项", "Today's Calendar", "日历 今天 日期 calendar today", "calendar", feature: .calendar),
+            command("activity", "系统监控", "System Monitor", "Vitals CPU 内存 网络 磁盘 端口 进程 memory network disk port", "waveform.path.ecg"),
             command("fans", "风扇温控设置", "Fan Settings", "风扇 温度 temperature fan", "fan"),
             command("awake.30", "防休眠 30 分钟", "Keep Awake 30 Minutes", "待机 唤醒 awake", "sun.max", feature: .awake),
             command("awake.stop", "停止防休眠", "Stop Keep Awake", "关闭 停止 awake", "moon", feature: .awake),
@@ -817,6 +919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case "clipboard": guard available(.clipboard) else { return }; presentClipboard()
                 case "text": guard available(.text) else { return }; showTextTools()
                 case "today": guard available(.calendar) else { return }; calendarTool.showToday()
+                case "activity": showActivity()
                 case "fans": showFanSettings()
                 case "apps": guard available(.apps) else { return }; settings("apps")
                 case "awake.30":
@@ -853,7 +956,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showClipboardSettings() {
         if clipboardSettings == nil {
             let settings = ClipboardSettingsWindow(store: clipboard)
-            settings.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: appSwitcher, windowManager: windowManager, keepAwake: keepAwake, ocr: ocr, textShortcut: textShortcut, keyboard: keyboardManager, calendar: calendarTool, fans: fanControl, quickActionsView: QuickActionsSettingsView(manager: quickShortcut), screenshotView: ScreenshotSettingsView(manager: screenshots))
+            settings.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: appSwitcher, windowManager: windowManager, keepAwake: keepAwake, ocr: ocr, textShortcut: textShortcut, keyboard: keyboardManager, calendar: calendarTool, fans: fanControl, quickActionsView: QuickActionsSettingsView(manager: quickShortcut, monitor: monitorShortcut), screenshotView: ScreenshotSettingsView(manager: screenshots))
             settings.onLidSleepChange = { [weak self] in self?.lidDisplaySleep.refresh() }
             settings.onFeatureChange = { [weak self] feature, enabled in self?.applyFeature(feature, enabled: enabled) }
             settings.onLanguageChange = { [weak self] in
@@ -868,7 +971,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.showSettings()
             }
             settings.onShortcutChange = { [weak self] value in
-                guard let self, ToolFeature.clipboard.isEnabled(), !self.appSwitcher.containsShortcut(value), !self.windowManager.contains(value), !OCRManager.savedContains(value), !TextToolsShortcut.savedContains(value), !self.quickShortcut.contains(value), !self.screenshots.contains(value), self.clipboardShortcut.register(value) else { return false }
+                guard let self, ToolFeature.clipboard.isEnabled(), !self.appSwitcher.containsShortcut(value), !self.windowManager.contains(value), !OCRManager.savedContains(value), !TextToolsShortcut.savedContains(value), !self.monitorShortcut.contains(value), !self.quickShortcut.contains(value), !self.screenshots.contains(value), self.clipboardShortcut.register(value) else { return false }
                 value.save()
                 self.shortcutRegistered = true
                 self.updateMenu()
@@ -933,6 +1036,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fanControl.stop()
         screenshots.stop()
         ocr?.stop()
+        monitorShortcut.stop()
         quickShortcut.stop()
         quickWindow?.close()
         textShortcut.stop()

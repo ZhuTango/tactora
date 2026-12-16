@@ -3,6 +3,10 @@ import AppKit
 @main struct AppLaunchChecks {
     @MainActor static func main() {
         _ = NSApplication.shared
+        precondition(AppSwitcher.shouldHide(hasWindow: true, frontmost: true, active: false))
+        precondition(AppSwitcher.shouldHide(hasWindow: true, frontmost: false, active: true))
+        precondition(!AppSwitcher.shouldHide(hasWindow: false, frontmost: true, active: true))
+        precondition(!AppSwitcher.shouldHide(hasWindow: true, frontmost: false, active: false))
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         var completed = 0
         for _ in 0..<2 {

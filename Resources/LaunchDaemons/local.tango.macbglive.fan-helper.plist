@@ -6,5 +6,5 @@
 <key>MachServices</key><dict><key>local.tango.macbglive.fan-helper</key><true/></dict>
 <key>AssociatedBundleIdentifiers</key><array><string>local.tango.macbglive</string></array>
 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-<key>ProcessType</key><string>Background</string>
+<key>ProcessType</key><string>Interactive</string>
 </dict></plist>

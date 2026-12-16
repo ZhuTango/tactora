@@ -103,20 +103,34 @@ enum ToolIcon {
     /// A fixed canvas keeps neighbouring menu items still as readings change.
     static func fanReadingsImage(_ title: String) -> NSImage {
         let values = title.split(separator: " ").map(String.init)
-        let image = NSImage(size: NSSize(width: 32, height: 22), flipped: false) { rect in
+        return readingsImage([(values.first ?? "", values.dropFirst().first ?? "")], fixedWidth: 32)
+    }
+
+    static func readingsImage(_ columns: [(String, String)], fixedWidth: CGFloat? = nil) -> NSImage {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor.black
+        ]
+        var width: CGFloat = 0
+        var rows: [(NSAttributedString, NSPoint)] = []
+        for (top, bottom) in columns {
+            if width > 0 { width += 8 }
+            let lines = [top, bottom].map { NSAttributedString(string: $0, attributes: attributes) }
+            // Keep percentage columns stable through 100%, allowing wider units when needed.
+            let columnWidth = fixedWidth ?? max(32, ceil(max(lines[0].size().width, lines[1].size().width)))
+            for (index, text) in lines.enumerated() {
+                let size = text.size()
+                let rowY: CGFloat = index == 0 ? 11 : 0
+                rows.append((text, NSPoint(x: width + (columnWidth - size.width) / 2,
+                                           y: rowY + (11 - size.height) / 2)))
+            }
+            width += columnWidth
+        }
+        let image = NSImage(size: NSSize(width: width, height: 22), flipped: false) { [rows] rect in
             NSGraphicsContext.saveGraphicsState()
             defer { NSGraphicsContext.restoreGraphicsState() }
             NSBezierPath(rect: rect).addClip()
-            for (index, value) in values.prefix(2).enumerated() {
-                let text = NSAttributedString(string: value, attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
-                    .foregroundColor: NSColor.black
-                ])
-                let size = text.size()
-                let rowY: CGFloat = index == 0 ? 11 : 0
-                text.draw(at: NSPoint(x: (32 - size.width) / 2,
-                                      y: rowY + (11 - size.height) / 2))
-            }
+            for (text, point) in rows { text.draw(at: point) }
             return true
         }
         image.isTemplate = true
@@ -137,5 +151,36 @@ enum ToolIcon {
         }
         image.isTemplate = true
         return image
+    }
+}
+
+/// One independently clickable region within the shared menu bar item.
+@MainActor final class StatusSegment {
+    weak var host: NSStatusBarButton?
+    var onChange: () -> Void = {}
+    var click: () -> Void = {}
+    var frame = NSRect.zero
+    var image: NSImage?
+    var attributedTitle = NSAttributedString(string: "")
+    var toolTip = ""
+    var isHidden: Bool { segmentWidth == 0 }
+    var expanded = false {
+        didSet { if expanded != oldValue { onChange() } }
+    }
+    var segmentWidth: CGFloat = 0 {
+        didSet { onChange() }
+    }
+
+    func draw() {
+        if expanded {
+            // The template alpha mask follows the menu bar's light or dark tint.
+            let pill = frame.insetBy(dx: 1, dy: 0)
+            NSColor.black.withAlphaComponent(0.16).setFill()
+            NSBezierPath(roundedRect: pill, xRadius: 11, yRadius: 11).fill()
+        }
+        let size = image?.size ?? attributedTitle.size()
+        let origin = NSPoint(x: floor(frame.midX - size.width / 2), y: floor(frame.midY - size.height / 2))
+        if let image { image.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1) }
+        else { attributedTitle.draw(at: origin) }
     }
 }

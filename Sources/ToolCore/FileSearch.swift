@@ -130,7 +130,12 @@ enum FileSearchScanner {
     struct Scan { var files: [IndexedFile] = []; var unavailable: [String] = []; var limited = false }
     // FSEvents uses /private paths even after deletion, when resolvingSymlinks cannot resolve them.
     static func canonicalPath(_ raw: String) -> String {
-        let path = URL(fileURLWithPath: raw).standardizedFileURL.path
+        let path = URL(fileURLWithPath: raw, isDirectory: false).standardizedFileURL.path
+        return normalizedPrefix(path)
+    }
+    // Directory enumeration already returns absolute children of normalized roots.
+    private static func normalizedPrefix(_ path: String) -> String {
+        guard path.hasPrefix("/private/") else { return path }
         for prefix in ["/private/var", "/private/tmp", "/private/etc"] {
             if path == prefix || path.hasPrefix(prefix + "/") { return String(path.dropFirst("/private".count)) }
         }
@@ -174,11 +179,12 @@ enum FileSearchScanner {
                 }
                 for child in children {
                     if cancelled() { return output }
-                    guard !excluded.contains(child.lastPathComponent), !blocked.contains(canonicalPath(child.path)),
+                    let path = normalizedPrefix(child.path)
+                    guard !excluded.contains(child.lastPathComponent), !blocked.contains(path),
                           let meta = try? child.resourceValues(forKeys: keys), meta.isSymbolicLink != true else { continue }
                     if output.files.count >= limit { output.limited = true; return output }
                     let isDirectory = meta.isDirectory == true
-                    output.files.append(IndexedFile(path: canonicalPath(child.path), directory: isDirectory, modified: meta.contentModificationDate ?? .distantPast))
+                    output.files.append(IndexedFile(path: path, directory: isDirectory, modified: meta.contentModificationDate ?? .distantPast))
                     if isDirectory && meta.isPackage != true { next.append(child) }
                 }
             }
