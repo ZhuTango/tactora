@@ -7,16 +7,17 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
     private let model: ProxyModel
     private let openWindow: () -> Void
     private let panel = NSPopover()
-    private var item: NSStatusItem?
+    private let button: StatusSegment
     private var clickMonitors: [Any] = []
     private var changes: AnyCancellable?
-    private var lastIcon = ""
-    private var lastTitle = ""
+    private var lastReading: ProxyMenuReading?
 
-    init(model: ProxyModel, openWindow: @escaping () -> Void) {
+    init(model: ProxyModel, button: StatusSegment, openWindow: @escaping () -> Void) {
         self.model = model
+        self.button = button
         self.openWindow = openWindow
         super.init()
+        button.click = { [weak self] in self?.toggle() }
         panel.behavior = .transient
         panel.delegate = self
         panel.animates = false
@@ -28,52 +29,45 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
     }
 
     func languageChanged() { closePanel(); update() }
-    func stop() { changes?.cancel(); changes = nil; remove() }
-
-    private func remove() {
+    func stop() {
+        changes?.cancel()
+        changes = nil
         closePanel()
-        if let item { NSStatusBar.system.removeStatusItem(item) }
-        item = nil
-        lastIcon = ""
-        lastTitle = ""
+        button.click = {}
+        button.segmentWidth = 0
     }
 
     private func update() {
-        guard model.showStatus && model.library.current != nil else {
-            if item != nil { remove() }
+        guard model.showStatus else {
+            if !button.isHidden {
+                closePanel()
+                lastReading = nil
+                button.segmentWidth = 0
+            }
             return
         }
-        if item == nil {
-            let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            status.button?.target = self
-            status.button?.action = #selector(toggle)
-            status.button?.imagePosition = .imageLeading
-            status.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            item = status
-        }
-        guard let button = item?.button else { return }
-        let icon = model.stale || (model.system && !model.systemActive) ? "exclamationmark.triangle" :
-            (model.systemActive || model.tun.enabled ? "checkmark.shield" : "network")
-        if lastIcon != icon {
-            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: proxyText("网络代理", "Network Proxy"))
-            button.image?.isTemplate = true
-            lastIcon = icon
-        }
-        var title = ""
-        if model.showStatusNode, let name = model.effectiveNode {
-            title += " " + String(name.prefix(12)) + (name.count > 12 ? "…" : "")
-        }
-        if model.showStatusRate && model.running {
-            title += " ↓" + model.rates.down.replacingOccurrences(of: " ", with: "")
-            title += " ↑" + model.rates.up.replacingOccurrences(of: " ", with: "")
-        }
-        if lastTitle != title { button.title = title; lastTitle = title }
-        button.toolTip = model.menuTitle + (model.effectiveNode.map { "  " + $0 } ?? "")
+        let reading = ProxyMenuReading(
+            running: model.running, stale: model.stale, system: model.systemActive,
+            tunnel: model.tun.enabled, local: !model.connections.isEmpty,
+            node: model.showStatusNode ? model.statusNode : nil,
+            rates: model.showStatusRate ? model.rates : nil
+        )
+        let rates = reading.speed.map { _ in "↓" + model.rates.down + " ↑" + model.rates.up }
+        let tip = [model.menuTitle, reading.node, rates].compactMap { $0 }.joined(separator: "  ")
+        guard lastReading != reading || button.toolTip != tip else { return }
+        button.toolTip = tip
+        lastReading = reading
+        reading.render(on: button)
     }
 
-    @objc private func toggle() {
-        guard let button = item?.button else { return }
+    private func toggle() {
+        guard let host = button.host, !button.isHidden else { return }
         if panel.isShown { closePanel(); return }
+        if model.library.current == nil {
+            model.page = 1
+            openWindow()
+            return
+        }
         let content = ProxyQuickPanel(model: model, dismiss: { [weak self] in
             self?.closePanel()
         }, openWindow: { [weak self] in
@@ -81,7 +75,7 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
             self?.openWindow()
         })
         panel.contentViewController = NSHostingController(rootView: content)
-        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        panel.show(relativeTo: button.frame, of: host, preferredEdge: .minY)
     }
 
     static func shouldDismissClick(in target: NSWindow?, panelWindow: NSWindow, buttonWindow: NSWindow?) -> Bool {
@@ -96,6 +90,8 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
         return true
     }
 
+    func popoverWillShow(_ notification: Notification) { button.expanded = true }
+
     func popoverDidShow(_ notification: Notification) {
         model.visible(true, quick: true)
         clearClickMonitors()
@@ -104,7 +100,7 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let local = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
             if let self, let window = self.panel.contentViewController?.view.window,
-               Self.shouldDismissClick(in: event.window, panelWindow: window, buttonWindow: self.item?.button?.window) {
+               Self.shouldDismissClick(in: event.window, panelWindow: window, buttonWindow: self.button.host?.window) {
                 self.closePanel()
             }
             return event
@@ -119,12 +115,14 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
         clickMonitors.removeAll()
     }
 
-    private func closePanel() {
+    func closePanel() {
+        guard panel.isShown else { return }
         clearClickMonitors()
         panel.close()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        button.expanded = false
         clearClickMonitors()
         model.visible(false, quick: true)
         panel.contentViewController = nil

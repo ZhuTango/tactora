@@ -28,7 +28,10 @@ final class ProxyModel: ObservableObject {
     @Published private(set) var system = false
     @Published private(set) var systemActive = false
     @Published private(set) var anotherProxy = false
-    @Published private(set) var snapshot: ProxySnapshot?
+    @Published private(set) var snapshot: ProxySnapshot? {
+        didSet { statusNode = snapshot.flatMap(Self.statusNode(in:)) }
+    }
+    private(set) var statusNode: String?
     @Published private(set) var connections: [ProxyConnection] = []
     @Published var connectionQuery = ""
     @Published private(set) var rates = (up: "—", down: "—")
@@ -81,8 +84,8 @@ final class ProxyModel: ObservableObject {
         collectTotals = defaults.object(forKey: "proxy.collectTotals") as? Bool ?? true
         tableLayout = defaults.bool(forKey: "proxy.tableLayout")
         showStatus = defaults.object(forKey: "proxy.status") as? Bool ?? true
-        showStatusRate = defaults.bool(forKey: "proxy.statusRate")
-        showStatusNode = defaults.bool(forKey: "proxy.statusNode")
+        showStatusRate = defaults.object(forKey: "proxy.statusRate") as? Bool ?? true
+        showStatusNode = defaults.object(forKey: "proxy.statusNode") as? Bool ?? true
         restoreTun = defaults.bool(forKey: "proxy.restoreTun")
         tun.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
     }
@@ -91,19 +94,35 @@ final class ProxyModel: ObservableObject {
     var group: ProxyGroup? {
         guard let snapshot else { return nil }
         if !groupName.isEmpty, let exact = snapshot.groups.first(where: { $0.name == groupName }) { return exact }
-        if library.mode == "rule", let rule = snapshot.rules.last, rule.lowercased().hasPrefix("match → "),
-           let primary = snapshot.groups.first(where: { $0.name == String(rule.dropFirst("match → ".count)) }) { return primary }
+        if library.mode == "rule", let target = snapshot.matchTarget,
+           let primary = snapshot.groups.first(where: { $0.name == target }) { return primary }
         return snapshot.groups.first
     }
     var effectiveNode: String? {
         if library.mode == "direct" { return running ? "DIRECT" : nil }
         guard let snapshot else { return nil }
-        var name = library.mode == "global" ? "GLOBAL" : group?.name ?? ""
+        return Self.resolve(library.mode == "global" ? "GLOBAL" : group?.name ?? "", in: snapshot)
+    }
+
+    // Browsing a different group should not change the default route in the menu bar.
+    static func statusNode(in snapshot: ProxySnapshot) -> String? {
+        switch snapshot.mode {
+        case "direct": return "DIRECT"
+        case "global": return resolve("GLOBAL", in: snapshot)
+        default:
+            let target = snapshot.matchTarget ?? snapshot.groups.first { $0.name != "GLOBAL" }?.name
+            return target.flatMap { resolve($0, in: snapshot) }
+        }
+    }
+
+    private static func resolve(_ target: String, in snapshot: ProxySnapshot) -> String? {
+        var name = target
         var seen = Set<String>()
-        while let group = snapshot.groups.first(where: { $0.name == name }), seen.insert(name).inserted {
+        while let group = snapshot.groups.first(where: { $0.name == name }) {
+            guard seen.insert(name).inserted else { return nil }
             name = group.selected
         }
-        return name.isEmpty ? nil : name
+        return name.isEmpty || name == "GLOBAL" ? nil : name
     }
     var menuTitle: String {
         let name = AppLanguage.english ? "Network Proxy" : "网络代理"
@@ -437,7 +456,8 @@ final class ProxyModel: ObservableObject {
         defer { sampling = false }
         reflectSystem()
         do {
-            if (snapshot == nil || lastSnapshot.timeIntervalSinceNow < -30) && (windowVisible || quickVisible) {
+            let needsNodes = windowVisible || quickVisible || (showStatus && showStatusNode)
+            if needsNodes && (snapshot == nil || lastSnapshot.timeIntervalSinceNow < -30) {
                 let value = try await api.snapshot()
                 guard current == generation, !Task.isCancelled else { return }
                 apply(value)

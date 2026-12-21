@@ -62,6 +62,7 @@ struct ProxySnapshot: Sendable {
     let upload: Int64
     let download: Int64
     let rules: [String]
+    var matchTarget: String? = nil
     var nodeTypes: [String: String] = [:]
     var nodeDelays: [String: Int] = [:]
 }
@@ -381,7 +382,9 @@ final class ProxyAPI: Sendable {
             [$0.type, $0.payload].filter { !$0.isEmpty }.joined(separator: " ") + " → " + $0.proxy
         }
         return ProxySnapshot(mode: mode, groups: groups, connections: stats.connections, upload: stats.upload,
-                             download: stats.download, rules: descriptions, nodeTypes: entries.proxies.mapValues(\.type),
+                             download: stats.download, rules: descriptions,
+                             matchTarget: routing.rules?.first { $0.type.lowercased() == "match" }?.proxy,
+                             nodeTypes: entries.proxies.mapValues(\.type),
                              nodeDelays: entries.proxies.compactMapValues { $0.history?.last?.delay })
     }
 }

@@ -58,9 +58,60 @@ struct ProxyUIChecks {
         print("PASS: counters, retention, reset, sorting, filters, pinning and deduplication")
     }
 
+    static func statusReadings() {
+        let segment = StatusSegment()
+        func reading(running: Bool = true, stale: Bool = false, system: Bool = false,
+                     tunnel: Bool = false, local: Bool = false) -> ProxyMenuReading {
+            ProxyMenuReading(running: running, stale: stale, system: system, tunnel: tunnel, local: local,
+                             node: "香港 01", rates: ("202 KB/s", "2.1 MB/s"))
+        }
+        for idle in [reading(), reading(running: false, system: true), reading(stale: true, local: true)] {
+            idle.render(on: segment)
+            precondition(idle.node == nil && idle.speed == nil && segment.image != nil && segment.segmentWidth == 28)
+        }
+        for active in [reading(system: true), reading(tunnel: true), reading(local: true)] {
+            active.render(on: segment)
+            precondition(active.node == "香港 01" && active.speed == "↓2.1M ↑202K")
+            precondition(segment.image?.size.height == 22 && segment.image?.isTemplate == true)
+        }
+        let width = segment.segmentWidth
+        let wide = ProxyMenuReading(running: true, stale: false, system: true, tunnel: false, local: false,
+                                    node: "🇸🇬 新加坡 03", rates: ("1000 MB/s", "1000 MB/s"))
+        wide.render(on: segment)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        precondition((wide.speed! as NSString).size(withAttributes: [.font: font]).width <= segment.image!.size.width)
+        precondition(segment.segmentWidth == width)
+        let long = "🇸🇬 新加坡 " + String(repeating: "测试", count: 25) + " 003"
+        ProxyMenuReading(running: true, stale: false, system: true, tunnel: false, local: false,
+                         node: long, rates: nil).render(on: segment)
+        let label = segment.attributedTitle
+        precondition(segment.segmentWidth == width && segment.image == nil && label.size().width < width)
+        precondition(label.string.hasPrefix("SG") && label.string.contains("…") && label.string.hasSuffix("003"))
+        print("PASS: menu globe, system, TUN, local, rate direction, stable width and long names")
+    }
+
+    static func statusRoutes() {
+        func group(_ name: String, _ selection: String) -> ProxyGroup {
+            ProxyGroup(name: name, selected: selection, nodes: [selection], selectable: true)
+        }
+        func route(_ groups: [ProxyGroup], mode: String = "rule") -> String? {
+            ProxyModel.statusNode(in: ProxySnapshot(mode: mode, groups: groups, connections: [],
+                upload: 0, download: 0, rules: [], matchTarget: "默认代理"))
+        }
+        let groups = [group("其他", "香港 01"), group("默认代理", "自动选择"), group("自动选择", "东京 02"),
+                      group("GLOBAL", "其他")]
+        precondition(route(groups) == "东京 02", "MATCH must resolve nested groups independently of sort order")
+        precondition(route(groups, mode: "global") == "香港 01", "GLOBAL must resolve its own subgroup")
+        precondition(route([group("默认代理", "循环"), group("循环", "默认代理")]) == nil, "cyclic group selection")
+        precondition(route([group("默认代理", "")]) == nil, "empty group selection")
+        print("PASS: menu bar routing through nested groups, empty selections and cycles")
+    }
+
     static func main() async throws {
         _ = NSApplication.shared
         quickPanelDismissal()
+        statusReadings()
+        statusRoutes()
         let id = UUID().uuidString
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
         let defaults = UserDefaults(suiteName: id)!
@@ -78,6 +129,12 @@ struct ProxyUIChecks {
         let binaries = URL(fileURLWithPath: CommandLine.arguments[1])
         let engine = ProxyEngine(directory: folder, binaries: binaries)
         let model = ProxyModel(engine: engine, defaults: defaults)
+        precondition(model.showStatusNode && model.showStatusRate, "new installations should show both node and rate")
+        precondition(model.statusNode == nil)
+        let segment = StatusSegment()
+        let menuController = ProxyStatusController(model: model, button: segment, openWindow: {})
+        precondition(!segment.isHidden && segment.image != nil)
+        defer { menuController.stop() }
         let controller = ProxyWindow(model: model)
         let window = controller.window!
         window.appearance = NSAppearance(named: .aqua)
@@ -107,6 +164,12 @@ struct ProxyUIChecks {
         model.launch()
         try await render("empty")
         precondition(!model.running && !model.system && model.page == 1)
+        model.showStatus = false
+        for _ in 0..<40 where !segment.isHidden { try await Task.sleep(nanoseconds: 25_000_000) }
+        precondition(segment.isHidden)
+        model.showStatus = true
+        for _ in 0..<40 where segment.isHidden { try await Task.sleep(nanoseconds: 25_000_000) }
+        precondition(segment.segmentWidth == 28)
         let url = folder.appendingPathComponent("本机测试.yaml")
         try Data("""
         proxies:
@@ -132,6 +195,13 @@ struct ProxyUIChecks {
         model.choose("东京 02")
         try await settle()
         precondition(model.group?.selected == "东京 02" && model.effectiveNode == "东京 02")
+        precondition(model.statusNode == "东京 02")
+        model.groupName = "媒体服务"
+        model.choose("新加坡 03")
+        try await settle()
+        precondition(model.group?.name == "媒体服务" && model.effectiveNode == "新加坡 03")
+        precondition(model.statusNode == "东京 02", "browsing a different group changed the MATCH node")
+        model.groupName = "默认代理"
         model.toggleFavorite("东京 02")
         model.collapsed = ["GLOBAL"]
         await model.sample()
@@ -152,9 +222,16 @@ struct ProxyUIChecks {
         try await settle()
         precondition(model.group?.name == "GLOBAL" && model.snapshot?.mode == "global")
         precondition(!model.collapsed.contains("GLOBAL"))
+        model.choose("香港 01")
+        try await settle()
+        precondition(model.group?.selected == "香港 01" && model.statusNode == "香港 01", "global node selection")
+        model.setMode("direct")
+        try await settle()
+        precondition(model.snapshot?.mode == "direct" && model.statusNode == "DIRECT")
         model.collapsed = ["GLOBAL"]
         model.setMode("rule")
         try await settle()
+        precondition(model.statusNode == "东京 02", "returning to rules should restore the MATCH node")
         model.saveRules("DOMAIN,example.org,REJECT")
         try await settle()
         precondition(model.snapshot?.rules.first == "Domain example.org → REJECT")
@@ -177,19 +254,26 @@ struct ProxyUIChecks {
         model.page = 8
         model.stop()
         try await settle()
-        precondition(!model.running && model.snapshot == nil)
+        precondition(!model.running && model.snapshot == nil && model.statusNode == nil)
         model.start()
         try await settle()
-        precondition(model.effectiveNode == "东京 02", "Selection lost on restart")
+        precondition(model.effectiveNode == "东京 02" && model.statusNode == "东京 02", "Selection lost on restart")
+        model.showStatusNode = false
         let done = await model.shutdown()
         precondition(done && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("config.yaml").path))
         controller.close()
         let restored = ProxyModel(engine: engine, defaults: defaults)
+        precondition(!restored.showStatusNode && restored.showStatusRate, "rate-only preference lost")
         restored.launch()
         for _ in 0..<100 where restored.busy { try await Task.sleep(nanoseconds: 50_000_000) }
         precondition(!restored.running && restored.page == 8 && restored.favorites == ["东京 02"] && restored.collapsed == ["GLOBAL"])
+        restored.showStatusNode = true
+        restored.showStatusRate = false
         let closed = await restored.shutdown()
         precondition(closed)
+        let nodeOnly = ProxyModel(engine: engine, defaults: defaults)
+        precondition(nodeOnly.showStatusNode && !nodeOnly.showStatusRate, "node-only preference lost")
+        print("PASS: independent menu bar preferences, MATCH node, global and direct routing, stop and restart")
         print("PASS: empty state, real core, selection, reload, modes, restart, profiles, ten pages, quick panel, light/Chinese + dark/English minimum size and cleanup")
     }
 }

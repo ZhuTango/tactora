@@ -9,5 +9,5 @@ if [[ $# -eq 0 ]]; then
     xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos13.0" Sources/ProxyRunner/main.swift -o "$stage/TactoraProxyRunner"
 fi
 xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macos13.0" "${proxy_flags[@]}" \
-    Sources/WallpaperApp/AppLanguage.swift Sources/WallpaperApp/Proxy*.swift scripts/ProxyUIChecks.swift -o "$stage/checks"
+    Sources/WallpaperApp/{AppLanguage,ToolIcon}.swift Sources/WallpaperApp/Proxy*.swift scripts/ProxyUIChecks.swift -o "$stage/checks"
 "$stage/checks" "${1:-$stage}"

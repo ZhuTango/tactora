@@ -8,7 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let mainButton = StatusSegment()
     private let fanButton = StatusSegment()
-    private var segments: [StatusSegment] { [mainButton, calendarTool.statusButton, fanButton, activityWindow.statusButton] }
+    private let proxyButton = StatusSegment()
+    private var segments: [StatusSegment] {
+        [mainButton, calendarTool.statusButton, fanButton, activityWindow.statusButton, proxyButton]
+    }
 
     private func layoutStatus() {
         guard let host = statusItem?.button else { return }
@@ -41,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let segment = segments.first { !$0.isHidden && x < $0.frame.maxX } ?? mainButton
         if segment !== calendarTool.statusButton { calendarTool.closeCalendar() }
         if segment !== activityWindow.statusButton { activityWindow.closeQuickPanel() }
+        if segment !== proxyButton { proxyStatus?.closePanel() }
         segment.click()
     }
 
@@ -123,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activityWindow.showAwake = { [weak self] in self?.showClipboardSettings(); self?.clipboardSettings?.selectSection("awake") }
         activityWindow.configurePanel { [weak self] in self?.monitorShortcut.shortcut?.label }
         activityWindow.start()
-        proxyStatus = ProxyStatusController(model: proxy) { [weak self] in self?.showProxy() }
+        proxyStatus = ProxyStatusController(model: proxy, button: proxyButton) { [weak self] in self?.showProxy() }
         proxy.launch()
         fanControl.onTelemetryChange = { [weak self] in self?.updateFanMenuReading() }
         fanControl.onDisplayChange = { [weak self] in self?.updateMenu(); self?.updateFanMenuReading() }

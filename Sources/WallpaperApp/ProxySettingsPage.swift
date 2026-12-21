@@ -23,11 +23,15 @@ import SwiftUI
                            isOn: Binding(get: { model.library.autoUpdate }, set: { model.options(update: $0) }))
                 }.disabled(model.busy || model.library.current == nil)
                 section(proxyText("菜单栏", "Menu bar"), icon: "menubar.rectangle") {
-                    Toggle(proxyText("显示独立代理图标", "Show proxy icon when a profile is available"), isOn: $model.showStatus)
+                    Toggle(proxyText("在方寸菜单栏最右侧显示代理入口", "Show proxy at the right end of Tactora’s menu bar controls"),
+                           isOn: $model.showStatus)
                     HStack(spacing: 20) {
-                        Toggle(proxyText("显示当前节点", "Show selected node"), isOn: $model.showStatusNode)
-                        Toggle(proxyText("显示实时网速", "Show transfer rates"), isOn: $model.showStatusRate)
+                        Toggle(proxyText("第一行显示节点", "Current node on top"), isOn: $model.showStatusNode)
+                        Toggle(proxyText("第二行显示下载和上传速度", "Download and upload rates below"), isOn: $model.showStatusRate)
                     }.disabled(!model.showStatus)
+                    Text(proxyText("系统代理或 TUN 接管网络，或有应用连接本地代理时，显示勾选的信息。未连接时只显示地球图标。",
+                                   "The selected details appear when System Proxy or TUN is active, or an app uses the local proxy. Otherwise, only the globe appears."))
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 section(proxyText("流量与隐私", "Traffic and privacy"), icon: "lock.shield") {
                     HStack {
