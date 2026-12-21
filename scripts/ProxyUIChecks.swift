@@ -107,6 +107,70 @@ struct ProxyUIChecks {
         print("PASS: menu bar routing through nested groups, empty selections and cycles")
     }
 
+    static func inactiveSwitches(english: Bool) async throws {
+        let on = ProxySwitchState(requested: true, active: true)
+        let off = ProxySwitchState(requested: false, active: false)
+        let mismatch = ProxySwitchState(requested: true, active: false)
+        precondition(on == .on && on.isOn && off == .off && !off.isOn)
+        precondition(ProxySwitchState(requested: false, active: true) == .off)
+        precondition(mismatch == .mismatch && mismatch.isOn, "a mismatched request must still be releasable")
+        precondition([on.label, off.label, mismatch.label] == (english ? ["On", "Off", "Check"] : ["已开启", "已关闭", "待检查"]))
+
+        func switches(_ system: ProxySwitchState) -> some View {
+            HStack(spacing: 0) {
+                ProxySwitchControl(title: english ? "System Proxy" : "系统代理", state: system) { _ in
+                    preconditionFailure("snapshot must not toggle system proxy")
+                }
+                Spacer(minLength: 8)
+                ProxySwitchControl(title: "TUN", state: off) { _ in
+                    preconditionFailure("snapshot must not toggle TUN")
+                }
+            }
+            .padding(.vertical, 10)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.controlActiveState, .inactive)
+        }
+
+        let size = NSSize(width: 322, height: 56)
+        let host = NSHostingController(rootView: switches(on))
+        host.sizingOptions = []
+        let panel = NSWindow(contentViewController: host)
+        defer { panel.close() }
+        panel.appearance = NSAppearance(named: english ? .darkAqua : .aqua)
+        panel.setContentSize(size)
+        let checkHost = NSHostingController(rootView: switches(mismatch))
+        for candidate in [host, checkHost] {
+            let fit = candidate.sizeThatFits(in: size)
+            precondition(fit.width <= size.width && fit.height <= size.height, "switch row overflow: \(fit)")
+        }
+        try await Task.sleep(nanoseconds: 120_000_000)
+        let view = host.view
+        view.layoutSubtreeIfNeeded()
+        precondition(!panel.isVisible && !panel.isKeyWindow && view.bounds.size == size)
+        let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: image)
+        let theme = english ? "dark" : "light"
+        let data = image.representation(using: .png, properties: [:])!
+        try data.write(to: URL(fileURLWithPath: ".build/proxy-switch-\(theme).png"))
+
+        // Compare filled area in square points so Retina and 1× runs use the same threshold.
+        var systemGreen = 0, tunGreen = 0
+        for y in 0..<image.pixelsHigh {
+            for x in 0..<image.pixelsWide {
+                guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      color.alphaComponent > 0.6, color.greenComponent > 0.35,
+                      color.greenComponent - color.redComponent > 0.12,
+                      color.greenComponent - color.blueComponent > 0.06 else { continue }
+                if x < image.pixelsWide * 3 / 5 { systemGreen += 1 } else { tunGreen += 1 }
+            }
+        }
+        let pixelArea = size.width * size.height / CGFloat(image.pixelsWide * image.pixelsHigh)
+        // A green text label alone must not hide a regression to a gray track.
+        precondition(CGFloat(systemGreen) * pixelArea >= 200 && CGFloat(tunGreen) * pixelArea < 5,
+                     "inactive \(theme) switch green pixels: system \(systemGreen), TUN \(tunGreen)")
+        print("PASS: inactive \(theme) proxy switch, 322 pt layout, mismatch and green pixels \(systemGreen)/\(tunGreen)")
+    }
+
     static func main() async throws {
         _ = NSApplication.shared
         quickPanelDismissal()
@@ -239,6 +303,7 @@ struct ProxyUIChecks {
         window.setContentSize(ProxyWindow.minimum)
         for english in [false, true] {
             language(english)
+            try await inactiveSwitches(english: english)
             window.appearance = NSAppearance(named: english ? .darkAqua : .aqua)
             let host = NSHostingController(rootView: ProxyDashboard(model: model))
             host.sizingOptions = []

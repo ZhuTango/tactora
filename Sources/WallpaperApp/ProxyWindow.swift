@@ -292,16 +292,81 @@ struct ProxyDashboard: View {
     }
 }
 
+enum ProxySwitchState: Equatable {
+    case off, on, mismatch
+
+    init(requested: Bool, active: Bool) {
+        self = requested ? (active ? .on : .mismatch) : .off
+    }
+
+    // A changed system proxy still has a recovery record. Allow the user to release it.
+    var isOn: Bool { self != .off }
+
+    @MainActor var label: String {
+        switch self {
+        case .on: return proxyText("已开启", "On")
+        case .off: return proxyText("已关闭", "Off")
+        case .mismatch: return proxyText("待检查", "Check")
+        }
+    }
+}
+
+/// Inactive menu bar popovers can draw both positions of NSSwitch in gray.
+/// Paint the track independently of key-window state and keep native switch semantics.
+@MainActor struct ProxySwitchControl: View {
+    let title: String
+    let state: ProxySwitchState
+    let action: (Bool) -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tint: Color {
+        switch state {
+        case .on: return scheme == .dark ? .green : Color(red: 0.03, green: 0.47, blue: 0.23)
+        case .off: return .secondary
+        case .mismatch: return scheme == .dark ? .orange : Color(red: 0.65, green: 0.32, blue: 0.02)
+        }
+    }
+
+    var body: some View {
+        Button {
+            action(!state.isOn)
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                Text(state.label).font(.system(size: 11, weight: .medium)).foregroundStyle(tint)
+                Capsule()
+                    .fill(state == .off ? Color.primary.opacity(0.23) : tint)
+                    .frame(width: 38, height: 21)
+                    .overlay(alignment: state.isOn ? .trailing : .leading) {
+                        Circle().fill(.white).frame(width: 17, height: 17)
+                            .shadow(color: .black.opacity(0.18), radius: 1, y: 0.5).padding(2)
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: state)
+            }
+            .fixedSize().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(title, isOn: Binding(get: { state.isOn }, set: { action($0) }))
+                .toggleStyle(.switch).accessibilityValue(Text(state.label))
+        }
+    }
+}
+
 @MainActor struct ProxyToggle: View {
     @ObservedObject var model: ProxyModel
     let tunnel: Bool
     var body: some View {
         let title = tunnel ? "TUN" : proxyText("系统代理", "System Proxy")
-        Toggle(title, isOn: Binding(get: { tunnel ? model.tun.enabled : model.system },
-                                     set: { tunnel ? model.setTun($0) : model.systemProxy($0) }))
-            .toggleStyle(.switch).controlSize(.small).fixedSize()
-            .disabled(model.busy || (!model.running && !model.system && model.library.current == nil))
-            .help(tunnel ? proxyText("通过虚拟网卡接管流量", "Route traffic through TUN") :
-                  proxyText("使用当前网络服务的 HTTP、HTTPS 和 SOCKS 代理", "Use HTTP, HTTPS and SOCKS on the active service"))
+        let state = tunnel ? (model.tun.enabled ? ProxySwitchState.on : .off) :
+            ProxySwitchState(requested: model.system, active: model.systemActive)
+        ProxySwitchControl(title: title, state: state) { enabled in
+            if tunnel { model.setTun(enabled) } else { model.systemProxy(enabled) }
+        }
+        .disabled(model.busy || (!model.running && !model.system && model.library.current == nil))
+        .help(state == .mismatch ? proxyText("系统代理设置已改变，点击可释放原设置。", "System proxy settings changed. Click to release the previous settings.") :
+              tunnel ? proxyText("通过虚拟网卡接管流量", "Route traffic through TUN") :
+              proxyText("使用当前网络服务的 HTTP、HTTPS 和 SOCKS 代理", "Use HTTP, HTTPS and SOCKS on the active service"))
     }
 }
