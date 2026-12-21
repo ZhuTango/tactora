@@ -43,6 +43,10 @@ done
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O -whole-module-optimization "${proxy_flags[@]}" Sources/WallpaperCore/*.swift Sources/ToolCore/*.swift Sources/WallpaperApp/*.swift -o "$APP/Contents/MacOS/Tactora"
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/ToolCore/KeyboardControl.swift Sources/ToolCore/ToolFeatures.swift Sources/ToolCore/KeyboardHelperProtocol.swift Sources/WallpaperApp/KeyboardManager.swift Sources/WallpaperApp/KeyboardHelperBridge.swift Sources/KeyboardHelper/main.swift -o "$APP/Contents/MacOS/TactoraKeyboardHelper"
 mkdir -p "$APP/Contents/Library/LaunchDaemons"
+xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O \
+    Sources/WallpaperApp/ProxyTunProtocol.swift Sources/ProxyTunHelper/*.swift -o "$APP/Contents/MacOS/TactoraProxyTunHelper"
+cp Resources/LaunchDaemons/local.tango.macbglive.proxy-tun.plist "$APP/Contents/Library/LaunchDaemons/"
+codesign --force --options runtime --sign "$SIGNING_IDENTITY" --identifier local.tango.macbglive.proxy-tun "$APP/Contents/MacOS/TactoraProxyTunHelper"
 cp Resources/LaunchDaemons/local.tango.macbglive.keyboard-helper.plist "$APP/Contents/Library/LaunchDaemons/"
 codesign --force --sign "$SIGNING_IDENTITY" --identifier local.tango.macbglive.keyboard-helper "$APP/Contents/MacOS/TactoraKeyboardHelper"
 # Version the helper independently. Only reuse a verified local installation

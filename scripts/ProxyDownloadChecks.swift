@@ -5,8 +5,9 @@ struct ProxyDownloadChecks {
     static func main() async throws {
         let base = CommandLine.arguments[1]
         func target(_ path: String) -> URL { URL(string: base + "/" + path + "?token=PRIVATE%2Btest&n=1")! }
-        let data = try await ProxyFiles.download(target("profile"))
-        precondition(data == Data("proxies: []".utf8))
+        let result = try await ProxyFiles.fetch(target("profile"))
+        precondition(result.quota?.remaining == 60 && result.quota?.expire == Date(timeIntervalSince1970: 2000000000))
+        precondition(result.body == Data("proxies: []".utf8))
         for path in ["redirect", "empty", "large", "missing", "geo"] {
             do {
                 _ = try await ProxyFiles.download(target(path), geo: path == "geo")

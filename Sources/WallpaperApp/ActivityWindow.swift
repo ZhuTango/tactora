@@ -19,6 +19,7 @@ enum ActivityTab: Int, CaseIterable {
     var showFans: () -> Void = {}
     var showAwake: () -> Void = {}
     var showProxy: () -> Void = {}
+    var showProxyTraffic: (String) -> Void = { _ in }
 
     let statusButton = StatusSegment()
     private let popover = NSPopover()
@@ -194,6 +195,7 @@ enum ActivityTab: Int, CaseIterable {
         model.showAwake = { [weak self] in self?.showAwake() }
         model.showFans = { [weak self] in self?.showFans() }
         model.showProxy = { [weak self] in self?.showProxy() }
+        model.showProxyTraffic = { [weak self] name in self?.showProxyTraffic(name) }
         restart()
     }
 
@@ -314,7 +316,14 @@ enum ActivityTab: Int, CaseIterable {
     var showFans: () -> Void = {}
     var showAwake: () -> Void = {}
     var showProxy: () -> Void = {}
+    var showProxyTraffic: (String) -> Void = { _ in }
     var latest: ActivitySample { history.last ?? ActivitySample() }
+
+    func openTraffic(for application: String) {
+        let name = application.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { showProxy() }
+        else { showProxyTraffic(name) }
+    }
 
     func receive(_ input: ActivitySample, now: Date = Date()) {
         var sample = input
@@ -1216,7 +1225,16 @@ extension ActivityDashboard {
                     ForEach(names,id:\.self) { name in
                         if let flow = flows[name] {
                             HStack {
-                                Text(name).lineLimit(1); Spacer()
+                                Button { model.openTraffic(for: name) } label: {
+                                    HStack(spacing: 4) {
+                                        Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+                                        Image(systemName: "arrow.up.right").font(.caption2)
+                                    }
+                                }
+                                .buttonStyle(.link)
+                                .help(t("在网络代理中查看 \(name) 的当前连接", "View active proxy connections for \(name)"))
+                                .accessibilityLabel(t("查看 \(name) 的代理连接", "Show proxy connections for \(name)"))
+                                Spacer()
                                 Text(bytes(flow.down)+"/s").foregroundColor(.blue).frame(width:122,alignment:.trailing)
                                 Text(bytes(flow.up)+"/s").frame(width:122,alignment:.trailing)
                                 Text(model.recording ? bytes(Double(flow.received)) : "—").frame(width:112,alignment:.trailing)

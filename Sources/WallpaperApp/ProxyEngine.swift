@@ -7,20 +7,21 @@ actor ProxyEngine {
     private let directory: URL
     private let binaries: URL
     private let system: ProxySystem
-    private let download: @Sendable (URL) async throws -> Data
+    private let download: (@Sendable (URL) async throws -> Data)?
     private var runner: Process?
     private var input: FileHandle?
     private var secret = ""
     private var controller = 0
     private var port = 0
     private var api: ProxyAPI?
+    var runtimeConfigURL: URL { config }
     private var config: URL { directory.appendingPathComponent("config.yaml") }
     private(set) var library = ProxyLibrary()
     private(set) var version = ""
     private var loaded = false
 
     init(directory: URL, binaries: URL,
-         download: @escaping @Sendable (URL) async throws -> Data = { try await ProxyFiles.download($0) }) {
+         download: (@Sendable (URL) async throws -> Data)? = nil) {
         self.download = download
         self.directory = directory
         self.binaries = binaries
@@ -72,33 +73,167 @@ actor ProxyEngine {
         try await add(ProxyProfile.vergeEntry(directory: directory))
     }
 
+    private func proxyPort(_ useProxy: Bool?) throws -> Int? {
+        guard useProxy == true else { return nil }
+        guard api != nil, isReady() else { throw ProxyProblem("此订阅需通过方寸更新，请先启动代理内核。") }
+        return port
+    }
+
+    private func fetch(_ url: URL, viaProxy: Bool?) async throws -> ProxyDownload {
+        let proxy = try proxyPort(viaProxy)
+        if let download { return ProxyDownload(body: try await download(url)) }
+        return try await ProxyFiles.fetch(url, proxy: proxy)
+    }
+
+    private func convertMRS(_ data: Data, behavior: String) async throws -> Data {
+        let error = ProxyProblem("无法转换 MRS 规则集，请检查格式和大小。")
+        guard ["domain", "ipcidr"].contains(behavior), data.starts(with: [0x28, 0xb5, 0x2f, 0xfd]) else { throw error }
+        try ProxyFiles.prepare(directory)
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try ProxyFiles.prepare(folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let input = folder.appendingPathComponent("source.mrs")
+        let output = folder.appendingPathComponent("rules.txt")
+        try ProxyFiles.write(data, to: input)
+        let conversion = Process()
+        conversion.executableURL = binaries.appendingPathComponent("mihomo")
+        conversion.arguments = ["convert-ruleset", behavior, "mrs", input.path, output.path]
+        conversion.environment = ["HOME": folder.path, "TMPDIR": folder.path, "GOMEMLIMIT": "128MiB"]
+        conversion.currentDirectoryURL = folder
+        conversion.standardInput = FileHandle.nullDevice
+        conversion.standardOutput = FileHandle.nullDevice
+        conversion.standardError = FileHandle.nullDevice
+        try conversion.run()
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        defer { if conversion.isRunning { conversion.terminate() } }
+        while conversion.isRunning {
+            let size = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard ProcessInfo.processInfo.systemUptime < deadline, (size ?? 0) <= ProxyFiles.limit else { throw error }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard conversion.terminationStatus == 0, let result = try? ProxyFiles.imported(output).source else { throw error }
+        return result
+    }
+
+    private func prepared(_ entry: ProxyEntry, force: Bool = false) async throws -> ProxyEntry {
+        var copy = entry
+        var resources: [URL: Data] = [:]
+        var size = 0
+        for (url, conversion) in try ProxyProfile.providerRequests(for: copy) {
+            try Task.checkCancellation()
+            let data: Data
+            if !force, let saved = copy.resources?[url] { data = saved }
+            else {
+                let raw: Data
+                if let download { raw = try await download(url) }
+                else { raw = try await ProxyFiles.provider(url, proxy: proxyPort(copy.viaProxy)) }
+                data = conversion.isEmpty ? raw : try await convertMRS(raw, behavior: conversion)
+            }
+            size += data.count
+            guard size <= 32 * 1024 * 1024 else { throw ProxyProblem("每份配置的提供器数据合计不能超过 32 MB。") }
+            resources[url] = data
+        }
+        copy.resources = resources.isEmpty ? nil : resources
+        return copy
+    }
+
     private func add(_ entry: ProxyEntry) async throws {
         var next = library
-        next.entries.append(entry)
+        next.entries.append(try await prepared(entry))
         next.selected = entry.id
         try await apply(next)
     }
 
-    func subscribe(_ input: String, name: String) async throws {
+    func importAllVerge(_ directory: URL) async throws {
+        var next = library
+        let entries = try ProxyProfile.vergeEntries(directory: directory, all: true)
+        for (index, imported) in entries.enumerated() {
+            try Task.checkCancellation()
+            if let match = next.entries.first(where: { entry in
+                if let address = imported.address { return entry.address == address }
+                return entry.address == nil && entry.name == imported.name && entry.source == imported.source
+            }) {
+                if index == 0 { next.selected = match.id }
+                continue
+            }
+            var new = try await prepared(imported)
+            if index == 0 { next.selected = new.id }
+            else {
+                let data = try await validated(new, mode: next.mode)
+                new.nodeCount = Self.nodeCount(data)
+            }
+            next.entries.append(new)
+        }
+        // Commit only after every imported profile passed validation.
+        try await apply(next)
+    }
+
+    func subscribe(_ input: String, name: String, viaProxy: Bool = false, updateHours: Int = 12) async throws {
         let url = try ProxyFiles.subscriptionURL(input)
         if let existing = library.entries.first(where: { $0.address == url }) {
             try await refresh(existing.id)
             if library.selected != existing.id { try await select(existing.id) }
             return
         }
-        let data = try await download(url)
+        let result = try await fetch(url, viaProxy: viaProxy)
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        try await add(ProxyEntry(source: data, name: title.isEmpty ? (url.host ?? "订阅") : title, address: url))
+        var entry = ProxyEntry(source: result.body, name: title.isEmpty ? (url.host ?? "订阅") : title, address: url)
+        entry.quota = result.quota
+        entry.viaProxy = viaProxy
+        entry.updateHours = updateHours
+        try await add(entry)
     }
 
     func refresh(_ id: UUID) async throws {
-        guard let index = library.entries.firstIndex(where: { $0.id == id }),
-              let address = library.entries[index].address else { return }
-        let data = try await download(address)
+        guard var entry = library.entries.first(where: { $0.id == id }), entry.updatable else { return }
+        if let address = entry.address {
+            let result = try await fetch(address, viaProxy: entry.viaProxy)
+            entry.source = result.body
+            entry.quota = result.quota
+        }
+        entry.updated = Date()
+        try await replace(entry, refreshProviders: true)
+    }
+
+    func replace(_ edited: ProxyEntry, refreshProviders: Bool = false) async throws {
+        guard let index = library.entries.firstIndex(where: { $0.id == edited.id }) else { throw ProxyProblem("找不到此配置。") }
         var next = library
-        next.entries[index].source = data
-        next.entries[index].updated = Date()
-        try await apply(next, changed: id)
+        var entry = edited
+        guard (0...720).contains(entry.updateHours ?? 12) else { throw ProxyProblem("更新周期应为 0 至 720 小时。") }
+        if let address = entry.address { entry.address = try ProxyFiles.subscriptionURL(address.absoluteString) }
+        if entry.address != next.entries[index].address {
+            entry.quota = nil
+            entry.vergeSnapshot = nil
+        }
+        entry.previous = try next.entries[index].checkpoint()
+        next.entries[index] = try await prepared(entry, force: refreshProviders)
+        try await apply(next, changed: entry.id)
+    }
+
+    func revert(_ id: UUID) async throws {
+        guard let data = library.entries.first(where: { $0.id == id })?.previous,
+              let entry = try? PropertyListDecoder().decode(ProxyEntry.self, from: data), entry.id == id else {
+            throw ProxyProblem("没有可用的上一版配置。")
+        }
+        try await replace(entry)
+    }
+
+    func merge(_ id: UUID) async throws {
+        guard let current = library.current, let other = library.entries.first(where: { $0.id == id }), current.id != id else {
+            throw ProxyProblem("请选择另一份配置。")
+        }
+        try await add(ProxyProfile.merge([current, other]))
+    }
+
+    func changeDNS(_ settings: ProxyDNSSettings) async throws {
+        guard var entry = library.current else { throw ProxyProblem("请先选择配置。") }
+        entry.dns = settings
+        try await replace(entry)
+    }
+
+    func reapply() async throws {
+        guard api != nil else { return }
+        try await apply(library)
     }
 
     func select(_ id: UUID) async throws {
@@ -108,10 +243,9 @@ actor ProxyEngine {
     }
 
     func changeRules(_ rules: [String]) async throws {
-        guard let index = library.entries.firstIndex(where: { $0.id == library.selected }) else { return }
-        var next = library
-        next.entries[index].rules = rules
-        try await apply(next)
+        guard var entry = library.current else { throw ProxyProblem("请先选择配置。") }
+        entry.rules = rules
+        try await replace(entry)
     }
 
     func remove(_ id: UUID) async throws {
@@ -138,7 +272,9 @@ actor ProxyEngine {
         try ProxyFiles.prepare(directory)
         let data = try ProxyProfile.render(source: profile.source, port: port == 0 ? 17890 : port,
                                            controller: controller == 0 ? 19090 : controller,
-                                           secret: secret.isEmpty ? UUID().uuidString : secret, mode: mode, rules: profile.rules)
+                                           secret: secret.isEmpty ? UUID().uuidString : secret, mode: mode, rules: profile.rules,
+                                           overrideYAML: profile.overrideYAML, resources: profile.resources ?? [:],
+                                           dns: profile.dns ?? .init(), interface: ProxyTunBinding.interfaceName)
         try await ProxyFiles.ensureGeo(for: data, directory: directory)
         try Task.checkCancellation()
         let check = directory.appendingPathComponent("validate.yaml")
@@ -167,6 +303,13 @@ actor ProxyEngine {
         return data
     }
 
+    private static func nodeCount(_ data: Data) -> Int {
+        guard let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return 0 }
+        let providers = config["proxy-providers"] as? [String: [String: Any]] ?? [:]
+        let inline = (config["proxies"] as? [Any])?.count ?? 0
+        return providers.values.reduce(inline) { $0 + (($1["payload"] as? [Any])?.count ?? 0) }
+    }
+
     // Never replace the running configuration or persist a bad subscription.
     // Keep a rollback copy in memory until the controller AND disk agree.
     private func apply(_ next: ProxyLibrary, changed: UUID? = nil) async throws {
@@ -174,6 +317,8 @@ actor ProxyEngine {
             throw ProxyProblem("请先导入配置。")
         }
         let data = try await validated(profile, mode: next.mode)
+        var next = next
+        if let index = next.entries.firstIndex(where: { $0.id == profile.id }) { next.entries[index].nodeCount = Self.nodeCount(data) }
         try Task.checkCancellation()
         guard let api, profile.id == next.selected else { try save(next); return }
         let old = try Data(contentsOf: config)

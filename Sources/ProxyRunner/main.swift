@@ -7,7 +7,8 @@ import Darwin
 struct ProxyRunner {
     static func main() {
         let arguments = CommandLine.arguments
-        guard arguments.count == 2, arguments[1].hasPrefix("/"),
+        let tun = arguments.count == 3 && ["--tun", "--tun-worker"].contains(arguments[2])
+        guard (arguments.count == 2 || tun), arguments[1].hasPrefix("/"),
               let executable = Bundle.main.executableURL else { exit(64) }
         let directory = URL(fileURLWithPath: arguments[1], isDirectory: true)
         let profile = directory.appendingPathComponent("config.yaml")
@@ -16,14 +17,30 @@ struct ProxyRunner {
               values.isRegularFile == true, values.isSymbolicLink == false,
               FileManager.default.isReadableFile(atPath: profile.path) else { exit(66) }
 
+        let parameters = ["-d", directory.path, "-f", profile.path]
+        if tun {
+            // Foundation transfers the signed daemon's descriptor as a standard
+            // handle. Remap to fd 3 in the worker *before* exec; logs never
+            // share a descriptor with the actual user-space packet stream.
+            var name = [CChar](repeating: 0, count: Int(IFNAMSIZ) + 1)
+            var length = socklen_t(IFNAMSIZ)
+            guard geteuid() != 0, getsockopt(STDERR_FILENO, SYSPROTO_CONTROL, 2, &name, &length) == 0,
+                  String(cString: name).hasPrefix("utun") else { exit(77) }
+            if arguments[2] == "--tun-worker" {
+                guard dup2(STDERR_FILENO, 3) == 3, dup2(STDIN_FILENO, STDERR_FILENO) == STDERR_FILENO else { exit(69) }
+                var argv = ([core.path] + parameters).map { strdup($0) } + [nil]
+                execv(core.path, &argv)
+                exit(69)
+            }
+        }
         let child = Process()
-        child.executableURL = core
-        child.arguments = ["-d", directory.path, "-f", profile.path]
-        child.environment = ["HOME": directory.path, "TMPDIR": directory.path, "PATH": "/usr/bin:/bin"]
+        child.executableURL = tun ? executable : core
+        child.arguments = tun ? [directory.path, "--tun-worker"] : parameters
+        child.environment = ["HOME": directory.path, "TMPDIR": directory.path, "PATH": tun ? "/var/empty" : "/usr/bin:/bin"]
         child.currentDirectoryURL = directory
         child.standardInput = FileHandle.nullDevice
-        child.standardOutput = FileHandle.nullDevice
-        child.standardError = FileHandle.nullDevice
+        child.standardOutput = tun ? FileHandle.standardOutput : FileHandle.nullDevice
+        child.standardError = tun ? FileHandle.standardError : FileHandle.nullDevice
 
         let wake = DispatchSemaphore(value: 0)
         let reaped = DispatchSemaphore(value: 0)
@@ -32,6 +49,7 @@ struct ProxyRunner {
             wake.signal()
         }
         do { try child.run() } catch { exit(69) }
+        if tun { close(STDERR_FILENO) }
 
         // Install signal handlers only after spawning. The core needs SIGTERM
         // delivered normally so that it can flush caches on graceful shutdown.

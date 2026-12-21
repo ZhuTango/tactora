@@ -5,12 +5,54 @@ struct ProxyGroup: Sendable {
     let selected: String
     let nodes: [String]
     let selectable: Bool
+    var type = "Selector"
 }
 
-struct ProxyConnection: Sendable {
+struct ProxyConnection: Identifiable, Sendable, Equatable {
     let id: String
     let title: String
     let detail: String
+    var process = ""
+    var processPath = ""
+    var host = ""
+    var network = ""
+    var inbound = ""
+    var sourceIP = ""
+    var sourcePort = ""
+    var destinationIP = ""
+    var destinationPort = ""
+    var rule = ""
+    var rulePayload = ""
+    var chains: [String] = []
+    var upload: Int64 = 0
+    var download: Int64 = 0
+    var start: Date?
+
+    var app: String {
+        if let bundle = processPath.split(separator: "/").first(where: { $0.hasSuffix(".app") }) {
+            return String(bundle.dropLast(4))
+        }
+        return process.isEmpty ? (processPath as NSString).lastPathComponent : process
+    }
+    var route: String { chains.reversed().joined(separator: " → ") }
+}
+
+struct ProxyLog: Identifiable, Sendable {
+    let id = UUID()
+    let date = Date()
+    let level: String
+    let message: String
+
+    // Do not display authentication headers, subscription links or local home paths.
+    private static let privateParts = try! NSRegularExpression(
+        pattern: #"(?i)[a-z][a-z0-9+.-]*://[^\s]+|/Users/[^/\s]+|(?:bearer|authorization|token|secret|password|api[-_]key|cookie)[\s:=]+[^\r\n]+"#)
+
+    init(level: String, message: String) {
+        self.level = ["debug", "info", "warning", "error"].contains(level) ? level : "info"
+        let text = String(message.prefix(2048))
+        self.message = Self.privateParts.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "•••")
+    }
 }
 
 struct ProxySnapshot: Sendable {
@@ -20,6 +62,8 @@ struct ProxySnapshot: Sendable {
     let upload: Int64
     let download: Int64
     let rules: [String]
+    var nodeTypes: [String: String] = [:]
+    var nodeDelays: [String: Int] = [:]
 }
 
 private enum ProxyAPIError: LocalizedError {
@@ -55,14 +99,18 @@ final class ProxyAPI: Sendable {
     init(port: Int, secret: String) {
         self.port = port
         self.secret = secret
+        session = Self.session(timeout: 10)
+    }
+
+    private static func session(timeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
         config.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
                                             "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0]
-        config.timeoutIntervalForResource = 10
-        session = URLSession(configuration: config, delegate: ProxyLocalOnly(), delegateQueue: nil)
+        config.timeoutIntervalForResource = timeout
+        return URLSession(configuration: config, delegate: ProxyLocalOnly(), delegateQueue: nil)
     }
 
     deinit { session.invalidateAndCancel() }
@@ -74,15 +122,20 @@ final class ProxyAPI: Sendable {
         return encoded
     }
 
-    @discardableResult
-    private func request(_ path: String, method: String = "GET", body: [String: String]? = nil,
-                         timeout: TimeInterval = 4) async throws -> Data {
+    private func authorized(_ path: String, timeout: TimeInterval) throws -> URLRequest {
         try Task.checkCancellation()
         guard (1...65535).contains(port), !secret.isEmpty, secret.utf8.allSatisfy({ (33...126).contains($0) }),
               let url = URL(string: "http://127.0.0.1:\(port)/\(path)") else { throw ProxyAPIError.invalid }
         var request = URLRequest(url: url, timeoutInterval: timeout)
-        request.httpMethod = method
         request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    @discardableResult
+    private func request(_ path: String, method: String = "GET", body: [String: String]? = nil,
+                         timeout: TimeInterval = 4) async throws -> Data {
+        var request = try authorized(path, timeout: timeout)
+        request.httpMethod = method
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -117,6 +170,57 @@ final class ProxyAPI: Sendable {
         return try await read(Version.self, "version", timeout: 2).version
     }
 
+    func streamLogs(_ receive: @escaping @Sendable (ProxyLog) async -> Void) async throws {
+        struct Event: Decodable { let type, payload: String }
+        let request = try authorized("logs?level=debug", timeout: 300)
+        let stream = Self.session(timeout: 86_400)
+        defer { stream.invalidateAndCancel() }
+        do {
+            try await withTaskCancellationHandler {
+                let (bytes, response) = try await stream.bytes(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ProxyAPIError.rejected }
+                let decoder = JSONDecoder()
+                for try await line in bytes.lines {
+                    try Task.checkCancellation()
+                    guard line.utf8.count <= 64 * 1024,
+                          let event = try? decoder.decode(Event.self, from: Data(line.utf8)) else { continue }
+                    let text = event.payload.replacingOccurrences(of: secret, with: "•••")
+                    await receive(ProxyLog(level: event.type, message: text))
+                }
+            } onCancel: { stream.invalidateAndCancel() }
+        } catch {
+            try Task.checkCancellation()
+            throw ProxyAPIError.unreachable
+        }
+    }
+
+    func dnsQuery(_ domain: String, type: String) async throws -> [String] {
+        struct DNSRecord: Decodable { let data: String? }
+        struct Response: Decodable { let Answer: [DNSRecord]?; let Status: Int? }
+        let kind = type.uppercased()
+        guard ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "HTTPS", "SRV"].contains(kind),
+              domain.utf8.count <= 254, domain.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              domain.rangeOfCharacter(from: CharacterSet(charactersIn: "/:?@#")) == nil else {
+            throw ProxyAPIError.invalid
+        }
+        let value = try await read(Response.self, "dns/query?name=\(component(domain))&type=\(kind)", timeout: 8)
+        guard value.Status == nil || value.Status == 0 else { throw ProxyAPIError.rejected }
+        return value.Answer?.compactMap(\.data) ?? []
+    }
+
+    func flushDNS() async throws {
+        try await request("cache/dns/flush", method: "POST")
+    }
+
+    func setInterface(_ name: String) async throws {
+        struct Config: Decodable {
+            let interfaceName: String
+            enum CodingKeys: String, CodingKey { case interfaceName = "interface-name" }
+        }
+        try await request("configs", method: "PATCH", body: ["interface-name": name])
+        guard try await read(Config.self, "configs").interfaceName == name else { throw ProxyAPIError.rejected }
+    }
+
     func setMode(_ mode: String) async throws {
         let value = mode.lowercased()
         guard ["rule", "global", "direct"].contains(value) else { throw ProxyAPIError.invalid }
@@ -138,18 +242,51 @@ final class ProxyAPI: Sendable {
         try await request("connections/\(component(id))", method: "DELETE")
     }
 
-    func delay(node: String) async throws -> Int {
+    func closeConnections(ids: [String]) async throws {
+        // Never DELETE /connections indiscriminately: new connections may have opened
+        // between the user reviewing the filtered set and confirming the action.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (index, id) in Set(ids).enumerated() {
+                if index >= 4 { _ = try await group.next() }
+                try Task.checkCancellation()
+                group.addTask { try await self.closeConnection(id: id) }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    static let defaultTestURL = "https://www.gstatic.com/generate_204"
+
+    static func testTarget(_ input: String?) throws -> String {
+        let value = input?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if value.isEmpty { return defaultTestURL }
+        guard value.utf8.count <= 2048, let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host?.isEmpty == false, url.user == nil, url.password == nil, url.fragment == nil else {
+            throw ProxyAPIError.invalid
+        }
+        return url.absoluteString
+    }
+
+    func delay(node: String, url: String? = nil) async throws -> Int {
         struct Delay: Decodable { let delay: Int }
-        let target = "https://www.gstatic.com/generate_204"
+        let target = try Self.testTarget(url)
         let path = "proxies/\(try component(node))/delay?timeout=5000&url=\(try component(target))"
         let result = try await read(Delay.self, path, timeout: 7)
         guard result.delay > 0 else { throw ProxyAPIError.timeout }
         return result.delay
     }
 
+    func groupDelays(group: String, url: String? = nil) async throws -> [String: Int] {
+        let target = try Self.testTarget(url)
+        let path = "group/\(try component(group))/delay?timeout=5000&url=\(try component(target))"
+        return try await read([String: Int].self, path, timeout: 8)
+    }
+
     /// A failed test is -1. Only keep four live requests, even for large subscriptions.
-    func delays(nodes: [String]) async throws -> [String: Int] {
+    func delays(nodes: [String], url: String? = nil) async throws -> [String: Int] {
         try Task.checkCancellation()
+        let target = try Self.testTarget(url)
         var seen = Set<String>()
         let unique = nodes.filter { seen.insert($0).inserted }
         return try await withThrowingTaskGroup(of: (String, Int).self) { group in
@@ -160,7 +297,7 @@ final class ProxyAPI: Sendable {
                     results[key] = value
                 }
                 group.addTask {
-                    let value = (try? await self.delay(node: node)) ?? -1
+                    let value = (try? await self.delay(node: node, url: target)) ?? -1
                     try Task.checkCancellation()
                     return (node, value)
                 }
@@ -172,19 +309,23 @@ final class ProxyAPI: Sendable {
 
     func traffic() async throws -> (upload: Int64, download: Int64, connections: [ProxyConnection]) {
         struct Metadata: Decodable {
-            let process, host, destinationIP, destinationPort, network: String?
+            let process, processPath, host, destinationIP, destinationPort, network, sourceIP, sourcePort, type: String?
         }
         struct Connection: Decodable {
             let id: String
             let metadata: Metadata
             let chains: [String]?
-            let rule: String?
+            let rule, rulePayload, start: String?
+            let upload, download: Int64?
         }
         struct Traffic: Decodable {
             let uploadTotal, downloadTotal: Int64
             let connections: [Connection]?
         }
         let info = try await read(Traffic.self, "connections")
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let regular = ISO8601DateFormatter()
         let rows = (info.connections ?? []).map { connection in
             let meta = connection.metadata
             let host = [meta.host, meta.destinationIP].compactMap { $0 }.first { !$0.isEmpty } ?? "—"
@@ -193,18 +334,28 @@ final class ProxyAPI: Sendable {
             let route = connection.chains?.reversed().joined(separator: " → ")
             let detail = [meta.network?.uppercased(), connection.rule, route]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            return ProxyConnection(id: connection.id, title: title, detail: detail)
+            return ProxyConnection(id: connection.id, title: title, detail: detail,
+                                   process: meta.process ?? "", processPath: meta.processPath ?? "",
+                                   host: meta.host ?? "", network: meta.network ?? "", inbound: meta.type ?? "",
+                                   sourceIP: meta.sourceIP ?? "", sourcePort: meta.sourcePort ?? "",
+                                   destinationIP: meta.destinationIP ?? "", destinationPort: meta.destinationPort ?? "",
+                                   rule: connection.rule ?? "", rulePayload: connection.rulePayload ?? "",
+                                   chains: connection.chains ?? [], upload: max(connection.upload ?? 0, 0),
+                                   download: max(connection.download ?? 0, 0),
+                                   start: connection.start.flatMap { fractional.date(from: $0) ?? regular.date(from: $0) })
         }
         return (info.uploadTotal, info.downloadTotal, rows)
     }
 
     func snapshot() async throws -> ProxySnapshot {
         struct Config: Decodable { let mode: String }
+        struct Probe: Decodable { let delay: Int }
         struct Entry: Decodable {
             let type: String
             let all: [String]?
             let now: String?
             let hidden: Bool?
+            let history: [Probe]?
         }
         struct Proxies: Decodable { let proxies: [String: Entry] }
         struct Rule: Decodable { let type, payload, proxy: String }
@@ -219,7 +370,7 @@ final class ProxyAPI: Sendable {
         let groups = entries.proxies.compactMap { name, entry -> ProxyGroup? in
             guard let nodes = entry.all, entry.hidden != true else { return nil }
             return ProxyGroup(name: name, selected: entry.now ?? "", nodes: nodes,
-                              selectable: entry.type.lowercased() == "selector")
+                              selectable: entry.type.lowercased() == "selector", type: entry.type)
         }.sorted { a, b in
             if a.name == "GLOBAL" { return mode == "global" && b.name != "GLOBAL" }
             if b.name == "GLOBAL" { return mode != "global" }
@@ -230,6 +381,7 @@ final class ProxyAPI: Sendable {
             [$0.type, $0.payload].filter { !$0.isEmpty }.joined(separator: " ") + " → " + $0.proxy
         }
         return ProxySnapshot(mode: mode, groups: groups, connections: stats.connections, upload: stats.upload,
-                             download: stats.download, rules: descriptions)
+                             download: stats.download, rules: descriptions, nodeTypes: entries.proxies.mapValues(\.type),
+                             nodeDelays: entries.proxies.compactMapValues { $0.history?.last?.delay })
     }
 }

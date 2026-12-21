@@ -171,6 +171,110 @@ struct ProxyEngineChecks {
         check(reply == "PONG", "incorrect echo")
     }
 
+    static func advanced(binaries: URL, first: URL, second: URL) async throws {
+        let directory = binaries.appendingPathComponent("advanced")
+        let file = binaries.appendingPathComponent("providers.yaml")
+        let mrs = binaries.appendingPathComponent("domains.mrs")
+        let text = binaries.appendingPathComponent("domains.txt")
+        try Data("+.example.org\n".utf8).write(to: text)
+        let process = Process()
+        process.executableURL = binaries.appendingPathComponent("mihomo")
+        process.arguments = ["convert-ruleset", "domain", "text", text.path, mrs.path]
+        try process.run()
+        process.waitUntilExit()
+        check(process.terminationStatus == 0, "MRS test fixture")
+        let source = """
+        proxy-providers:
+          sample:
+            type: http
+            url: https://providers.example.org/items?token=PRIVATE
+            path: /tmp/PRIVATE
+            override: {interface-name: danger}
+        proxy-groups:
+          - {name: Routes, type: select, use: [sample], proxies: [DIRECT]}
+        rule-providers:
+          custom: {type: http, behavior: domain, url: 'https://providers.example.org/rules?token=PRIVATE'}
+          compact: {type: http, behavior: domain, format: mrs, url: 'https://providers.example.org/compact?token=PRIVATE'}
+          addresses: {type: http, behavior: ipcidr, format: text, url: 'https://providers.example.org/address?token=PRIVATE'}
+        rules:
+          - RULE-SET,custom,Routes
+          - RULE-SET,compact,DIRECT
+          - RULE-SET,addresses,REJECT,no-resolve
+          - MATCH,Routes
+        """
+        try Data(source.utf8).write(to: file)
+        let engine = ProxyEngine(directory: directory, binaries: binaries, download: { url in
+            switch url.path {
+            case "/items": return Data("proxies: [{name: Remote, type: socks5, server: 127.0.0.1, port: 9, interface-name: danger}]".utf8)
+            case "/rules": return Data("payload: ['+.example.net']".utf8)
+            case "/compact": return try Data(contentsOf: mrs)
+            case "/address": return Data("# fixture\n192.0.2.0/24\n".utf8)
+            default: fatalError("unexpected request")
+            }
+        })
+        try await engine.load()
+        try await engine.importFile(file)
+        var entry = await engine.library.current!
+        check(entry.resources?.count == 4 && entry.nodeCount == 1 && entry.updatable, "provider snapshot")
+        try await engine.start(onExit: {})
+        let runtime = await engine.runtimeConfigURL
+        let api = await engine.state().api!
+        check(try await api.snapshot().groups.first { $0.name == "Routes" }?.nodes.contains("Remote") == true, "provider members missing")
+        let actual = try String(contentsOf: runtime, encoding: .utf8)
+        check(!actual.contains("PRIVATE") && !actual.contains("danger") && !actual.contains("providers.example.org"), "provider privacy")
+        let patch = "prepend-rules:\n  - DOMAIN,example.edu,DIRECT"
+        entry.overrideYAML = Data(patch.utf8)
+        entry.updateHours = 6
+        try await engine.replace(entry)
+        check(try await api.snapshot().rules.first?.contains("example.edu") == true, "override")
+        var broken = await engine.library.current!
+        broken.overrideYAML = Data("tun: {enable: true}".utf8)
+        let rejected = broken
+        await reject { try await engine.replace(rejected) }
+        check(try await api.snapshot().rules.first?.contains("example.edu") == true, "bad override replaced working rules")
+        try await engine.revert(entry.id)
+        check(try await api.snapshot().rules.first?.contains("example.edu") == false, "profile revert")
+        var dns = ProxyDNSSettings()
+        dns.advanced = true
+        dns.fakeIP = true
+        dns.splitByRegion = false
+        dns.domestic = "tls://1.1.1.1"
+        dns.excluded = "+.test"
+        try await engine.changeDNS(dns)
+        let config = try JSONSerialization.jsonObject(with: Data(contentsOf: runtime)) as! [String: Any]
+        let settings = config["dns"] as! [String: Any]
+        check(settings["enhanced-mode"] as? String == "fake-ip" && settings["fake-ip-filter"] as? [String] == ["+.test"], "fake IP DNS")
+        dns.domestic = "file:///tmp/PRIVATE"
+        let invalid = dns
+        await reject { try await engine.changeDNS(invalid) }
+        try await engine.stop()
+        let offline = ProxyEngine(directory: directory, binaries: binaries, download: { _ in fatalError("expected cached providers") })
+        try await offline.load()
+        try await offline.start(onExit: {})
+        try await offline.stop()
+        try await offline.importFile(first)
+        try await offline.merge(entry.id)
+        check(await offline.library.current?.nodeCount == 2, "merged node count")
+        let verge = binaries.appendingPathComponent("multiple")
+        let profiles = verge.appendingPathComponent("profiles")
+        try files.createDirectory(at: profiles, withIntermediateDirectories: true)
+        try Data(contentsOf: first).write(to: profiles.appendingPathComponent("first.yaml"))
+        try Data(contentsOf: second).write(to: profiles.appendingPathComponent("second.yaml"))
+        let list = """
+        current: two
+        items:
+          - {uid: one, type: local, name: A, file: first.yaml}
+          - {uid: Merge, type: merge, name: ignored, file: ignored.yaml}
+          - {uid: two, type: remote, name: B, file: second.yaml, url: 'https://example.invalid/up', extra: {total: 20, download: 3}}
+        """
+        try Data(list.utf8).write(to: verge.appendingPathComponent("profiles.yaml"))
+        try await offline.importAllVerge(verge)
+        try await offline.importAllVerge(verge)
+        let batch = await offline.library
+        check(batch.entries.count == 5 && batch.current?.name == "B" && batch.current?.quota?.remaining == 17, "Verge multi-import and duplication")
+        print("PASS: remote YAML, text and MRS providers, cached restart, DNS, override, rollback, node merge and batch migration")
+    }
+
     static func main() async throws {
         let binaries = Bundle.main.executableURL!.deletingLastPathComponent()
         check(binaries.lastPathComponent.hasPrefix("proxy-engine."), "requires a private test directory")
@@ -301,5 +405,6 @@ struct ProxyEngineChecks {
                                     updated: Data(contentsOf: second), invalid: Data(contentsOf: invalid))
         }
         try await vergeHTTP(binaries: binaries, source: Data(contentsOf: first), updated: Data(contentsOf: second))
+        try await advanced(binaries: binaries, first: first, second: second)
     }
 }

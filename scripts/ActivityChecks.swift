@@ -3,6 +3,24 @@ import SwiftUI
 @main struct ActivityChecks {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
+        let links = ActivityModel()
+        var requested: [String] = []
+        links.showProxyTraffic = { requested.append($0) }
+        links.showProxy = { requested.append("*") }
+        links.openTraffic(for: "  示例 Browser ")
+        links.openTraffic(for: "")
+        precondition(requested == ["示例 Browser", "*"])
+        links.tab = .ports
+        var exampleFlow = ActivitySample()
+        exampleFlow.hardware.flows["示例 Browser"] = ActivityFlow()
+        links.receive(exampleFlow)
+        for english in [false, true] {
+            let host = NSHostingController(rootView: ActivityDashboard(model: links, english: english))
+            let size = host.sizeThatFits(in: NSSize(width: 790, height: 510))
+            precondition(size.width <= 790, "application links overflow the network page")
+        }
+        print("PASS monitor application link, fallback and bilingual network layouts")
+        if CommandLine.arguments.contains("--proxy-only") { return }
         precondition(ActivitySampler.groupPath("/A.app/Contents/Helpers/B.app/Contents/MacOS/B") == "/A.app")
         precondition(ActivitySampler.groupPath("/usr/bin/tool") == "/usr/bin/tool")
         var footprint: UInt64 = 0x11df2b000

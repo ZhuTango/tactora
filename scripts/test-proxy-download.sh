@@ -15,6 +15,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_error(400)
             return
         self.send_response({'/redirect': 302, '/missing': 404}.get(path, 200))
+        if path == '/profile': self.send_header('Subscription-Userinfo', 'upload=28; download=12; total=100; expire=2000000000')
         if path == '/redirect': self.send_header('Location','/forbidden')
         if path == '/large': self.send_header('Content-Length', str(8*1024*1024 + 1))
         self.end_headers()

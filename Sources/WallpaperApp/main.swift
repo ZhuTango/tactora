@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let activityWindow = ActivityWindow()
     private let proxy = ProxyModel()
     private var proxyWindow: ProxyWindow?
+    private var proxyStatus: ProxyStatusController?
     @objc private func showProxy() {
         if proxyWindow == nil { proxyWindow = ProxyWindow(model: proxy) }
         proxyWindow?.present()
@@ -113,10 +114,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     controlled: fan.active)
         }
         activityWindow.showProxy = { [weak self] in self?.showProxy() }
+        activityWindow.showProxyTraffic = { [weak self] name in
+            self?.proxy.connectionQuery = "app:" + name
+            self?.proxy.page = ProxyPage.traffic.rawValue
+            self?.showProxy()
+        }
         activityWindow.showFans = { [weak self] in self?.showFanSettings() }
         activityWindow.showAwake = { [weak self] in self?.showClipboardSettings(); self?.clipboardSettings?.selectSection("awake") }
         activityWindow.configurePanel { [weak self] in self?.monitorShortcut.shortcut?.label }
         activityWindow.start()
+        proxyStatus = ProxyStatusController(model: proxy) { [weak self] in self?.showProxy() }
         proxy.launch()
         fanControl.onTelemetryChange = { [weak self] in self?.updateFanMenuReading() }
         fanControl.onDisplayChange = { [weak self] in self?.updateMenu(); self?.updateFanMenuReading() }
@@ -992,6 +999,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.quickWindow = nil
                 self.proxyWindow?.close()
                 self.proxyWindow = nil
+                self.proxyStatus?.languageChanged()
                 self.calendarTool.refresh()
                 self.updateMenu()
                 self.showSettings()
@@ -1054,7 +1062,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard proxy.running || proxy.system || proxy.busy else { return .terminateNow }
+        guard proxy.running || proxy.system || proxy.tun.enabled || proxy.busy else { return .terminateNow }
         Task {
             let ready = await proxy.shutdown()
             if !ready { showProxy() }
@@ -1064,6 +1072,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        proxyStatus?.stop()
         for task in selections.values { task.cancel() }
         refreshTask?.cancel()
         windowManager.setEnabled(false)
