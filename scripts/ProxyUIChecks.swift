@@ -6,6 +6,8 @@ import SwiftUI
 @MainActor
 struct ProxyUIChecks {
     static func quickPanelDismissal() {
+        precondition(ProxyQuickPanel.height(for: 1084) == 460)
+        precondition(ProxyQuickPanel.height(for: 422) == 390)
         func window() -> NSWindow {
             NSWindow(contentRect: NSRect(x: -50_000, y: -50_000, width: 40, height: 40),
                      styleMask: .borderless, backing: .buffered, defer: true)
@@ -104,6 +106,19 @@ struct ProxyUIChecks {
         precondition(route(groups, mode: "global") == "香港 01", "GLOBAL must resolve its own subgroup")
         precondition(route([group("默认代理", "循环"), group("循环", "默认代理")]) == nil, "cyclic group selection")
         precondition(route([group("默认代理", "")]) == nil, "empty group selection")
+        let child = ProxyGroup(name: "手动", selected: "A", nodes: ["A", "B"], selectable: true)
+        let parent = ProxyGroup(name: "默认", selected: child.name, nodes: [child.name, "DIRECT"], selectable: true)
+        let mixed = ProxyGroup(name: "媒体", selected: child.name, nodes: [child.name, "C"], selectable: true)
+        let automatic = ProxyGroup(name: "自动", selected: "A", nodes: ["A", "B"], selectable: false)
+        func quick(_ group: ProxyGroup, _ others: [ProxyGroup]) -> ProxyQuickRoute {
+            ProxyQuickRoute(group, groups: [group] + others)
+        }
+        let nested = quick(group("其它", parent.name), [parent, child])
+        precondition(nested.parents.map(\.name) == ["其它", "默认"] && nested.target.name == child.name)
+        precondition(quick(mixed, [child]).target.name == mixed.name, "mixed group must keep its local choices")
+        precondition(quick(group("手动", automatic.name), [automatic]).target.selectable, "must allow leaving Auto")
+        precondition(quick(automatic, []).target.selectable == false, "auto groups are read-only")
+        precondition(quick(group("A", "B"), [group("B", "A")]).parents.count == 1, "quick selection cycle")
         print("PASS: menu bar routing through nested groups, empty selections and cycles")
     }
 
@@ -224,6 +239,21 @@ struct ProxyUIChecks {
             precondition(data.count > 6000, name)
             try data.write(to: URL(fileURLWithPath: ".build/proxy-\(name).png"))
         }
+        func renderQuick(_ name: String, maxHeight: CGFloat = 460) async throws {
+            let quick = NSHostingController(rootView: ProxyQuickPanel(model: model, maxHeight: maxHeight, openWindow: {}))
+            quick.sizingOptions = []
+            let panel = NSWindow(contentViewController: quick)
+            defer { panel.close() }
+            panel.appearance = window.appearance
+            // Offer extra space so the panel has to enforce its own height limit.
+            let fit = quick.sizeThatFits(in: NSSize(width: 354, height: 1_200))
+            precondition(abs(fit.width - 354) < 1 && fit.height > 0 && fit.height <= maxHeight, "\(name) proposed \(fit)")
+            precondition(model.running ? fit.height == maxHeight : fit.height < maxHeight, "unexpected panel height for \(name)")
+            panel.setContentSize(fit)
+            try await render(name, in: panel)
+            let actual = quick.view.bounds.size
+            precondition(abs(actual.width - 354) < 1 && actual.height <= maxHeight, "\(name) rendered \(actual)")
+        }
 
         model.launch()
         try await render("empty")
@@ -252,6 +282,7 @@ struct ProxyUIChecks {
         model.importFile(url)
         try await render("profiles")
         precondition(!model.running && model.library.current != nil)
+        try await renderQuick("quick-stopped")
         model.start()
         try await settle()
         precondition(model.running && !model.system && !model.tun.enabled && model.page == 5)
@@ -265,6 +296,31 @@ struct ProxyUIChecks {
         try await settle()
         precondition(model.group?.name == "媒体服务" && model.effectiveNode == "新加坡 03")
         precondition(model.statusNode == "东京 02", "browsing a different group changed the MATCH node")
+        model.choose("默认代理", preserveGroup: true)
+        try await settle()
+        precondition(model.group?.selected == "默认代理" && model.effectiveNode == "东京 02")
+        guard let api = model.api else { fatalError("missing temporary Mihomo controller") }
+        func switchChild(_ node: String) async throws {
+            guard let child = model.snapshot?.groups.first(where: { $0.name == "默认代理" }) else {
+                fatalError("missing child group")
+            }
+            model.choose(node, in: child, preserveGroup: true)
+            try await settle()
+            precondition(model.groupName == "媒体服务" && model.group?.selected == "默认代理", "child selection replaced its parent")
+            precondition(model.effectiveNode == node && model.statusNode == node, "nested selection did not refresh")
+            let live = try await api.snapshot()
+            precondition(live.groups.first { $0.name == "默认代理" }?.selected == node)
+            precondition(live.groups.first { $0.name == "媒体服务" }?.selected == "默认代理")
+        }
+        // This leaf exists only in the child, not in the displayed parent.
+        try await switchChild("法兰克福 04")
+        try await renderQuick("quick-nested")
+        try await switchChild("法兰克福 04")
+        try await switchChild("东京 02")
+        model.choose("新加坡 03", preserveGroup: true)
+        try await settle()
+        precondition(model.groupName == "媒体服务" && model.group?.selected == "新加坡 03")
+        precondition(model.effectiveNode == "新加坡 03" && model.statusNode == "东京 02")
         model.groupName = "默认代理"
         model.toggleFavorite("东京 02")
         model.collapsed = ["GLOBAL"]
@@ -275,13 +331,7 @@ struct ProxyUIChecks {
         model.tableLayout = true
         try await render("table")
         model.tableLayout = false
-        let quick = NSHostingController(rootView: ProxyQuickPanel(model: model, openWindow: {}))
-        let panel = NSWindow(contentViewController: quick)
-        panel.appearance = window.appearance
-        panel.setContentSize(quick.sizeThatFits(in: NSSize(width: 354, height: 670)))
-        precondition(quick.view.bounds.width <= 355 && quick.view.bounds.height <= 670)
-        try await render("quick", in: panel)
-        panel.close()
+        try await renderQuick("quick")
         model.setMode("global")
         try await settle()
         precondition(model.group?.name == "GLOBAL" && model.snapshot?.mode == "global")
@@ -323,6 +373,42 @@ struct ProxyUIChecks {
         model.start()
         try await settle()
         precondition(model.effectiveNode == "东京 02" && model.statusNode == "东京 02", "Selection lost on restart")
+        guard let original = model.library.selected else { fatalError("missing original profile") }
+        let longURL = folder.appendingPathComponent("长列表测试.yaml")
+        let names = (1...48).map { "本地测试节点 " + String($0) }
+        let nodes = names.map { "  - {name: '\($0)', type: socks5, server: 127.0.0.1, port: 1}" }
+        let profile = """
+        proxies:
+        \(nodes.joined(separator: "\n"))
+        proxy-groups:
+          - {name: 长列表, type: select, proxies: [\(names.joined(separator: ", "))]}
+          - {name: 其他流量, type: select, proxies: [长列表, DIRECT]}
+        rules:
+          - MATCH,长列表
+        """
+        try Data(profile.utf8).write(to: longURL)
+        model.importFile(longURL)
+        try await settle()
+        guard let temporary = model.library.selected, temporary != original else { fatalError("missing long profile") }
+        precondition(model.group?.name == "长列表" && model.group?.nodes.count == names.count)
+        try await renderQuick("quick-long")
+        try await renderQuick("quick-compact", maxHeight: 390)
+        language(false)
+        model.groupName = "其他流量"
+        guard let parent = model.group, let snapshot = model.snapshot else { fatalError("missing nested selectors") }
+        let route = ProxyQuickRoute(parent, groups: snapshot.groups)
+        precondition(route.target.name == "长列表" && route.parents.map(\.name) == [parent.name])
+        model.choose(names[35], in: route.target, preserveGroup: true)
+        try await settle()
+        precondition(model.groupName == parent.name && model.effectiveNode == names[35])
+        try await renderQuick("quick-routes")
+        model.select(original)
+        try await settle()
+        model.remove(temporary)
+        try await settle()
+        precondition(model.library.selected == original && model.library.entries.count == 1)
+        precondition(model.groupName == "默认代理" && model.effectiveNode == "东京 02" && model.statusNode == "东京 02")
+        print("PASS: nested and direct selections, repeated choice, live group state and 354 pt quick panel at 460/390 pt limits")
         model.showStatusNode = false
         let done = await model.shutdown()
         precondition(done && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("config.yaml").path))

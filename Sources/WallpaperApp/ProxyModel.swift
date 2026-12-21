@@ -204,16 +204,33 @@ final class ProxyModel: ObservableObject {
     }
 
     func run(_ work: @escaping @MainActor () async throws -> Void) {
+        run(confirming: nil, work)
+    }
+
+    private func run(confirming selection: (group: String, node: String)?,
+                     _ work: @escaping @MainActor () async throws -> Void) {
         guard !quitting, !busy else { return }
         busy = true
         error = nil
         generation += 1
         cancelTest()
         action = Task { [self] in
-            do { try await work() }
+            var succeeded = false
+            do {
+                try await work()
+                succeeded = true
+            }
             catch is CancellationError {}
             catch { self.error = error.localizedDescription }
             await sync()
+            // Reuse the post-operation snapshot. A successful PUT alone does
+            // not prove that the requested selector now points at this node.
+            if succeeded, let selection, !quitting, !Task.isCancelled, error == nil, let snapshot,
+               snapshot.groups.first(where: { $0.name == selection.group })?.selected != selection.node {
+                error = AppLanguage.english
+                    ? "The core did not apply the selected node. The current selection has been refreshed."
+                    : "代理内核未应用所选节点，已刷新当前选择。"
+            }
             busy = false
             action = nil
         }
@@ -344,10 +361,11 @@ final class ProxyModel: ObservableObject {
             if mode == "global" { collapsed.remove("GLOBAL") }
         }
     }
-    func choose(_ name: String, in target: ProxyGroup? = nil) {
-        guard let target = target ?? group, target.selectable, target.nodes.contains(name), let api else { return }
-        groupName = target.name
-        run { try await api.select(group: target.name, node: name) }
+    func choose(_ name: String, in target: ProxyGroup? = nil, preserveGroup: Bool = false) {
+        guard !quitting, !busy, let target = target ?? group,
+              target.selectable, target.nodes.contains(name), let api else { return }
+        if !preserveGroup { groupName = target.name }
+        run(confirming: (target.name, name)) { try await api.select(group: target.name, node: name) }
     }
     func disconnect(_ id: String) {
         guard let api else { return }

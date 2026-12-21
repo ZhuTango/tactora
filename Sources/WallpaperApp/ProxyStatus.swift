@@ -18,7 +18,7 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
         self.openWindow = openWindow
         super.init()
         button.click = { [weak self] in self?.toggle() }
-        panel.behavior = .transient
+        panel.behavior = .semitransient
         panel.delegate = self
         panel.animates = false
         changes = model.objectWillChange
@@ -46,6 +46,9 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
             }
             return
         }
+        if panel.isShown, let controller = panel.contentViewController as? NSHostingController<ProxyQuickPanel> {
+            sizePanel(controller)
+        }
         let reading = ProxyMenuReading(
             running: model.running, stale: model.stale, system: model.systemActive,
             tunnel: model.tun.enabled, local: !model.connections.isEmpty,
@@ -61,21 +64,40 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
     }
 
     private func toggle() {
-        guard let host = button.host, !button.isHidden else { return }
+        guard let host = button.host, let bar = host.window, !button.isHidden else { return }
         if panel.isShown { closePanel(); return }
         if model.library.current == nil {
             model.page = 1
             openWindow()
             return
         }
-        let content = ProxyQuickPanel(model: model, dismiss: { [weak self] in
+        let height = ProxyQuickPanel.height(for: bar.screen?.visibleFrame.height)
+        let content = ProxyQuickPanel(model: model, maxHeight: height, dismiss: { [weak self] in
             self?.closePanel()
         }, openWindow: { [weak self] in
             self?.closePanel()
             self?.openWindow()
         })
-        panel.contentViewController = NSHostingController(rootView: content)
-        panel.show(relativeTo: button.frame, of: host, preferredEdge: .minY)
+        // Let the popover own the size, as in Calendar. SwiftUI must not resize
+        // the window from its bottom edge when a longer node list arrives.
+        let controller = NSHostingController(rootView: content)
+        controller.sizingOptions = []
+        panel.contentViewController = controller
+        sizePanel(controller)
+        // Segment coordinates refer to the 22 pt image. Anchor to the entire
+        // menu bar height, including the extra inset on a notched display.
+        let surface = bar.contentView ?? host
+        var anchor = surface.bounds
+        anchor.origin.x = host.convert(button.frame, to: surface).minX
+        anchor.size.width = button.frame.width
+        panel.show(relativeTo: anchor, of: surface, preferredEdge: .minY)
+        controller.view.window?.makeKey()
+    }
+
+    private func sizePanel(_ controller: NSHostingController<ProxyQuickPanel>) {
+        let limit = NSSize(width: ProxyQuickPanel.width, height: controller.rootView.maxHeight)
+        let size = model.running ? limit : controller.sizeThatFits(in: limit)
+        if panel.contentSize != size { panel.contentSize = size }
     }
 
     static func shouldDismissClick(in target: NSWindow?, panelWindow: NSWindow, buttonWindow: NSWindow?) -> Bool {
@@ -129,13 +151,44 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
     }
 }
 
+// A group made entirely of routes can delegate its node list to the active
+// selector. Keep mixed groups local so a per-site choice stays per-site.
+@MainActor struct ProxyQuickRoute {
+    let parents: [ProxyGroup]
+    let target: ProxyGroup
+
+    init(_ group: ProxyGroup, groups: [ProxyGroup]) {
+        let byName = Dictionary(groups.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen: Set<String> = [group.name]
+        var path: [ProxyGroup] = []
+        var current = group
+        while current.selectable,
+              let child = byName[current.selected], child.selectable,
+              child.nodes.contains(where: { !ProxyModel.reserved.contains($0) }),
+              current.nodes.allSatisfy({ byName[$0] != nil || ProxyModel.reserved.contains($0) }),
+              seen.insert(child.name).inserted {
+            path.append(current)
+            current = child
+        }
+        parents = path
+        target = current
+    }
+}
+
 @MainActor struct ProxyQuickPanel: View {
+    static let width: CGFloat = 354
+    static func height(for available: CGFloat?) -> CGFloat {
+        // Leave room for the native popover arrow and border.
+        guard let available, available > 32 else { return 460 }
+        return min(460, available - 32)
+    }
     @ObservedObject var model: ProxyModel
+    var maxHeight: CGFloat = 460
     var dismiss: () -> Void = {}
     let openWindow: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Image(systemName: "network").foregroundStyle(Color.accentColor)
                 Text(proxyText("网络代理", "Network Proxy")).font(.headline)
@@ -161,14 +214,18 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
             }
             if model.running {
                 Divider()
-                HStack {
-                    Label(model.rates.down, systemImage: "arrow.down").foregroundStyle(.blue)
-                    Spacer()
-                    Label(model.rates.up, systemImage: "arrow.up").foregroundStyle(.teal)
-                }.font(.system(size: 15, weight: .medium, design: .rounded).monospacedDigit())
-                ProxySparkline(samples: model.usage.recent).frame(height: 48)
+                if maxHeight >= 420 && model.error == nil {
+                    HStack {
+                        Label(model.rates.down, systemImage: "arrow.down").foregroundStyle(.blue)
+                        ProxySparkline(samples: model.usage.recent).frame(height: 26)
+                        Label(model.rates.up, systemImage: "arrow.up").foregroundStyle(.teal)
+                    }.font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                }
                 if let group = model.group, let snapshot = model.snapshot {
                     choices(group, snapshot)
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
             Divider()
@@ -181,7 +238,7 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
                     Label(proxyText("打开管理窗口", "Open Dashboard"), systemImage: "arrow.up.right.square")
                 }
             }.buttonStyle(.link)
-        }.padding(16).frame(width: 354)
+        }.padding(16).frame(width: Self.width, height: model.running ? maxHeight : nil, alignment: .top)
         .background {
             // Only the exposed background dismisses. Buttons, pickers and scrolling take precedence.
             Color(nsColor: .windowBackgroundColor)
@@ -192,47 +249,90 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
     }
 
     private func choices(_ group: ProxyGroup, _ snapshot: ProxySnapshot) -> some View {
-        let names = ProxyNodeFilter().visible(group, types: snapshot.nodeTypes, delays: model.delays, favorites: model.favorites)
-        return VStack(alignment: .leading, spacing: 9) {
+        let route = ProxyQuickRoute(group, groups: snapshot.groups)
+        let target = route.target
+        let names = ProxyNodeFilter().visible(target, types: snapshot.nodeTypes, delays: model.delays, favorites: model.favorites)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Picker(proxyText("代理组", "Group"), selection: $model.groupName) {
+                Picker(proxyText("分组", "Group"), selection: $model.groupName) {
                     ForEach(snapshot.groups, id: \.name) { Text($0.name).tag($0.name) }
-                }.labelsHidden().frame(maxWidth: .infinity)
+                }.disabled(model.busy)
+                Spacer(minLength: 0)
                 if model.testing {
                     Button("\(model.testProgress.done)/\(model.testProgress.total)  " + proxyText("取消", "Cancel"), action: model.cancelTest)
                 } else {
-                    Button(proxyText("测速", "Test")) { model.test(fastest: false, in: group) }.disabled(model.busy)
+                    Button(proxyText("测速", "Test")) { model.test(fastest: false, in: target) }
+                        .disabled(model.busy || names.allSatisfy(ProxyModel.reserved.contains))
                 }
             }
-            HStack(spacing: 9) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
-                Text(group.selected).font(.headline).lineLimit(1).truncationMode(.middle).help(group.selected)
-                Spacer()
-                ProxyDelayLabel(delay: model.delays[group.selected], pending: model.testingNodes.contains(group.selected))
+            if !route.parents.isEmpty {
+                HStack {
+                    Text(proxyText("线路", "Route"))
+                    Menu {
+                        ForEach(route.parents, id: \.name) { parent in
+                            Picker(parent.name, selection: selection(in: parent)) {
+                                ForEach(parent.nodes, id: \.self) { Text($0).tag($0) }
+                            }.pickerStyle(.inline)
+                        }
+                    } label: {
+                        Text(target.name).lineLimit(1).truncationMode(.middle)
+                    }.disabled(model.busy)
+                    .help(proxyText("切换节点会影响所有使用此线路的分组", "Changing nodes affects every group using this route."))
+                }
             }
-            if !group.selectable {
-                Text(proxyText("此组由内核自动选择节点", "The core selects this group automatically.")).font(.caption).foregroundStyle(.secondary)
+            if target.selectable {
+                Picker(proxyText("切换节点", "Switch node"), selection: selection(in: target)) {
+                    ForEach(names, id: \.self) { Text($0).tag($0) }
+                }.disabled(model.busy || names.isEmpty)
+            } else {
+                Text(proxyText("此组自动选节点。请在「分组」中选择手动组。", "Automatic selection. Pick a manual group to switch nodes."))
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(names, id: \.self) { name in
-                        HStack(spacing: 8) {
-                            Button { model.choose(name, in: group) } label: {
-                                HStack {
-                                    Text(name).lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 0)
-                                    ProxyDelayLabel(delay: model.delays[name], pending: model.testingNodes.contains(name))
-                                }.frame(height: 28).contentShape(Rectangle())
-                            }.disabled(model.busy || !group.selectable).help(name)
-                            Button { model.toggleFavorite(name) } label: {
-                                Image(systemName: model.favorites.contains(name) ? "star.fill" : "star")
-                                    .foregroundStyle(model.favorites.contains(name) ? Color.orange : .secondary)
-                            }.accessibilityLabel(proxyText("切换收藏", "Toggle favorite"))
-                        }.buttonStyle(.plain).padding(.horizontal, 8)
-                        .background(group.selected == name ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            if snapshot.mode == "direct" {
+                Text(proxyText("切到规则或全局模式后，节点选择才会生效。", "Leave Direct mode to use the selected node."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ScrollViewReader { list in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(names, id: \.self) { name in
+                            nodeRow(name, in: target).id(name)
+                        }
                     }
                 }
-            }.frame(height: CGFloat(min(5, names.count)) * 30)
+                // Open at the pinned favorites. Reveal a new selection even when
+                // it was picked from the menu outside the visible rows.
+                .onChange(of: target.selected) { name in
+                    if target.selectable { list.scrollTo(name) }
+                }
+            }.id(target.name).frame(maxHeight: .infinity)
         }
+    }
+
+    private func selection(in group: ProxyGroup) -> Binding<String> {
+        Binding(get: { group.selected }, set: { model.choose($0, in: group, preserveGroup: true) })
+    }
+
+    private func nodeRow(_ name: String, in group: ProxyGroup) -> some View {
+        let selected = group.selected == name
+        return HStack(spacing: 0) {
+            Button { model.choose(name, in: group, preserveGroup: true) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark").font(.caption.bold())
+                        .foregroundStyle(Color.accentColor).opacity(selected ? 1 : 0).accessibilityHidden(true)
+                    Text(name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    ProxyDelayLabel(delay: model.delays[name], pending: model.testingNodes.contains(name))
+                }.padding(.leading, 8).padding(.trailing, 4)
+                    .frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
+            }.disabled(model.busy || !group.selectable).help(name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            Button { model.toggleFavorite(name) } label: {
+                Image(systemName: model.favorites.contains(name) ? "star.fill" : "star")
+                    .foregroundStyle(model.favorites.contains(name) ? Color.orange : .secondary)
+                    .frame(width: 28, height: 28).contentShape(Rectangle())
+            }.accessibilityLabel(proxyText("切换收藏", "Toggle favorite") + " " + name)
+        }.buttonStyle(.plain)
+        .background(selected ? Color.accentColor.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 6))
     }
 }
