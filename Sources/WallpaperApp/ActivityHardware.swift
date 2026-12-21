@@ -53,69 +53,105 @@ struct CodexReading {
         let reset: Date
     }
 
-    // Decode only event metadata, never store transcript content or credentials.
-    static func parse(_ data: Data, project: String?, now: Date) -> Self? {
+    var turns = [ActivityHandoffTurn]()
+
+    // The quota, status and handoff use the same bounded read. Only derived
+    // metadata survives this call, never a conversation, command or tool result.
+    static func parse(_ data: Data, project: String?, now: Date, directory: String? = nil) -> Self? {
         var limits = [Limit]()
         var state = ""
         var date: Date?
         var limitsDate: Date?
-        let formatter = ISO8601DateFormatter()
+        var parser = ActivityHandoffParser(directory: directory)
+        let formatter = ISO8601DateFormatter(), seconds = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        for line in data.split(separator: 10).reversed() where line.count < 65536 {
-            guard let event = try? JSONSerialization.jsonObject(with: Data(line)) as? [String:Any],
-                  event["type"] as? String == "event_msg", let payload = event["payload"] as? [String:Any],
-                  let type = payload["type"] as? String else { continue }
-            if state.isEmpty && ["task_complete","turn_aborted","task_started","agent_message","item_completed"].contains(type) {
+        // Read complete lines in file order so that cumulative counters and
+        // command results can be linked without guessing across a missing record.
+        let lines = data.split(separator: 10)
+        if lines.count > 1024 { parser = ActivityHandoffParser(directory: nil) }
+        for line in lines.suffix(1024) {
+            guard !Task.isCancelled else { return nil }
+            guard (40..<65536).contains(line.count),
+                  let event = try? JSONSerialization.jsonObject(with: Data(line)) as? [String:Any],
+                  let kind = event["type"] as? String,
+                  let payload = event["payload"] as? [String:Any],
+                  let stamp = event["timestamp"] as? String,
+                  let time = formatter.date(from: stamp) ?? seconds.date(from: stamp) else {
+                parser.gap()
+                continue
+            }
+            if (0..<86400).contains(now.timeIntervalSince(time)) {
+                parser.receive(kind: kind, payload: payload, at: time)
+            }
+            guard kind == "event_msg", let type = payload["type"] as? String else { continue }
+            date = time
+            if ["task_complete","turn_aborted","task_started","agent_message","item_completed"].contains(type) {
                 state = type
             }
-            if date == nil, let stamp = event["timestamp"] as? String {
-                date = formatter.date(from: stamp) ?? ISO8601DateFormatter().date(from: stamp)
-            }
-            if limits.isEmpty, let rates = payload["rate_limits"] as? [String:Any],
+            if let rates = payload["rate_limits"] as? [String:Any],
                (rates["limit_id"] as? String ?? "codex") == "codex" {
+                var available = [Limit]()
                 for key in ["primary","secondary"] {
-                    guard let limit = rates[key] as? [String:Any], let minutes = limit["window_minutes"] as? Int,
-                          let used = limit["used_percent"] as? Double, let reset = limit["resets_at"] as? Double,
+                    guard let limit = rates[key] as? [String:Any], let minutes = limit["window_minutes"] as? Int, (1...525600).contains(minutes),
+                          let used = limit["used_percent"] as? Double, (0...100).contains(used),
+                          let reset = limit["resets_at"] as? Double, reset < 32503680000,
                           reset > now.timeIntervalSince1970 else { continue }
-                    if let stamp = event["timestamp"] as? String { limitsDate = formatter.date(from:stamp) ?? ISO8601DateFormatter().date(from:stamp) }
-                    limits.append(Limit(minutes: minutes, used: used, reset: Date(timeIntervalSince1970: reset)))
+                    available.append(Limit(minutes: minutes, used: used, reset: Date(timeIntervalSince1970: reset)))
                 }
+                if !available.isEmpty { limits = available; limitsDate = time }
             }
-            if !state.isEmpty && !limits.isEmpty { break }
         }
         guard let date else { return nil }
-        return Self(date: date, project: project, state: state, limitsDate: limitsDate, limits: limits)
+        return Self(date: date, project: project, state: state, limitsDate: limitsDate, limits: limits, turns: parser.turns)
     }
 
-    static func recent(now: Date) -> [Self] {
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions")
+    static func recent(now: Date, root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions")) -> [Self] {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy/MM/dd"
         var files = [(URL, Date)]()
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
         for offset in 0...2 {
-            let folder = root.appendingPathComponent(format.string(from: now.addingTimeInterval(Double(-offset * 86400))))
-            let urls = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey])
-            for url in urls ?? [] where url.pathExtension == "jsonl" && url.lastPathComponent.hasPrefix("rollout-") {
-                guard let info = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]),
+            guard let day = Calendar.current.date(byAdding: .day, value: -offset, to: now) else { continue }
+            let folder = root.appendingPathComponent(format.string(from: day))
+            guard folder.resolvingSymlinksInPath().path == folder.path,
+                  let urls = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys),
+                    options: [.skipsSubdirectoryDescendants, .skipsHiddenFiles]) else { continue }
+            for case let url as URL in urls.prefix(4096) {
+                guard !Task.isCancelled else { return [] }
+                guard url.pathExtension == "jsonl", url.lastPathComponent.hasPrefix("rollout-"),
+                      let info = try? url.resourceValues(forKeys: keys),
                       info.isRegularFile == true, info.isSymbolicLink == false, let modified = info.contentModificationDate,
-                      now.timeIntervalSince(modified) < 86400 else { continue }
-                files.append((url,modified))
+                      (-60..<86400).contains(now.timeIntervalSince(modified)) else { continue }
+                files.append((url, modified))
             }
         }
+        var seen = Set<UUID>()
         return files.sorted { $0.1 > $1.1 }.prefix(6).compactMap { url, _ in
-            guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+            guard !Task.isCancelled else { return nil }
+            // Also refuse a symlink swapped in between enumeration and open.
+            let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
+            guard fd >= 0 else { return nil }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             defer { try? handle.close() }
-            var name: String?
+            var stat = Darwin.stat()
+            guard fstat(fd, &stat) == 0, (stat.st_mode & S_IFMT) == S_IFREG, stat.st_uid == getuid(), stat.st_nlink == 1 else { return nil }
+            var directory: String?
             if let head = try? handle.read(upToCount: 65536), let line = head.split(separator: 10).first,
                let json = try? JSONSerialization.jsonObject(with: Data(line)) as? [String:Any],
-               let meta = json["payload"] as? [String:Any], let path = meta["cwd"] as? String {
-                name = (path as NSString).lastPathComponent
+               json["type"] as? String == "session_meta", let meta = json["payload"] as? [String:Any] {
+                if let raw = meta["id"] as? String, let id = UUID(uuidString: raw), !seen.insert(id).inserted { return nil }
+                directory = ActivityHandoffParser.path(meta["cwd"])
             }
             guard let size = try? handle.seekToEnd() else { return nil }
-            try? handle.seek(toOffset: size > 524288 ? size - 524288 : 0)
-            guard let data = try? handle.read(upToCount: 524288) else { return nil }
-            return parse(data, project: name, now: now)
+            let offset = size > 524288 ? size - 524288 : 0
+            guard (try? handle.seek(toOffset: offset)) != nil, var data = try? handle.read(upToCount: 524288) else { return nil }
+            if offset > 0 {
+                guard let boundary = data.firstIndex(of: 10) else { return nil }
+                data.removeSubrange(...boundary)
+            }
+            return parse(data, project: directory.map { ($0 as NSString).lastPathComponent }, now: now,
+                         directory: offset == 0 ? directory : nil)
         }
     }
 }
@@ -242,7 +278,9 @@ struct HardwareProbe {
     mutating func cpuUsage() -> [Double] {
         var count: natural_t = 0, size: mach_msg_type_number_t = 0
         var info: processor_info_array_t?
-        guard host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, &info, &size) == KERN_SUCCESS, let info else { return [] }
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        guard host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &count, &info, &size) == KERN_SUCCESS, let info else { return [] }
         defer { vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), vm_size_t(size) * 4) }
         var next = [(UInt64,UInt64)](), result = [Double]()
         for i in 0..<Int(count) {
@@ -266,7 +304,7 @@ struct HardwareProbe {
         cached.compressed = compressed
         cached.cpuCores = cpuUsage()
         var swap = xsw_usage(), length = MemoryLayout<xsw_usage>.size
-        if sysctlbyname("vm.swapusage", &swap, &length, nil, 0) == 0 { cached.swap = swap.xsu_used }
+        cached.swap = sysctlbyname("vm.swapusage", &swap, &length, nil, 0) == 0 ? swap.xsu_used : nil
         var boot = timeval()
         length = MemoryLayout<timeval>.size
         if sysctlbyname("kern.boottime", &boot, &length, nil, 0) == 0 { cached.uptime = Int(now.timeIntervalSince1970) - boot.tv_sec }
