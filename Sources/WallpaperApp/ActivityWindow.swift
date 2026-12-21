@@ -18,6 +18,7 @@ enum ActivityTab: Int, CaseIterable {
     var fanReading: () -> ActivityThermals? = { nil }
     var showFans: () -> Void = {}
     var showAwake: () -> Void = {}
+    var showProxy: () -> Void = {}
 
     let statusButton = StatusSegment()
     private let popover = NSPopover()
@@ -192,6 +193,7 @@ enum ActivityTab: Int, CaseIterable {
         }
         model.showAwake = { [weak self] in self?.showAwake() }
         model.showFans = { [weak self] in self?.showFans() }
+        model.showProxy = { [weak self] in self?.showProxy() }
         restart()
     }
 
@@ -311,6 +313,7 @@ enum ActivityTab: Int, CaseIterable {
     var changeRecording: (Bool) -> Void = { _ in }
     var showFans: () -> Void = {}
     var showAwake: () -> Void = {}
+    var showProxy: () -> Void = {}
     var latest: ActivitySample { history.last ?? ActivitySample() }
 
     func receive(_ input: ActivitySample, now: Date = Date()) {
@@ -1168,6 +1171,7 @@ extension ActivityDashboard {
                     Text(t("应用流量","App traffic")).tag(0)
                     Text(t("监听端口","Ports")).tag(1)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Button(t("网络代理…", "Proxy…"), action: model.showProxy).fixedSize()
                 Spacer()
                 if model.networkMode == 0 {
                     if let ms = current.hardware.latency {

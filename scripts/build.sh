@@ -30,7 +30,17 @@ if [[ "$SIGNING_IDENTITY" == '-' && "${ALLOW_ADHOC_SIGNING:-0}" != 1 ]]; then
 fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mkdir -p .build
-xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O -whole-module-optimization Sources/WallpaperCore/*.swift Sources/ToolCore/*.swift Sources/WallpaperApp/*.swift -o "$APP/Contents/MacOS/Tactora"
+source scripts/proxy-flags.sh
+bash scripts/prepare-mihomo.sh
+cp .build/mihomo/mihomo "$APP/Contents/MacOS/mihomo"
+mkdir -p "$APP/Contents/Resources/Proxy"
+cp Resources/Proxy/*.txt "$APP/Contents/Resources/Proxy/"
+xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/WallpaperApp/ProxySystem.swift Sources/ProxyGuard/main.swift -o "$APP/Contents/MacOS/TactoraProxyGuard"
+xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/ProxyRunner/main.swift -o "$APP/Contents/MacOS/TactoraProxyRunner"
+for tool in mihomo TactoraProxyGuard TactoraProxyRunner; do
+    codesign --force --sign "$SIGNING_IDENTITY" --identifier "local.tango.macbglive.$tool" "$APP/Contents/MacOS/$tool"
+done
+xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O -whole-module-optimization "${proxy_flags[@]}" Sources/WallpaperCore/*.swift Sources/ToolCore/*.swift Sources/WallpaperApp/*.swift -o "$APP/Contents/MacOS/Tactora"
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/ToolCore/KeyboardControl.swift Sources/ToolCore/ToolFeatures.swift Sources/ToolCore/KeyboardHelperProtocol.swift Sources/WallpaperApp/KeyboardManager.swift Sources/WallpaperApp/KeyboardHelperBridge.swift Sources/KeyboardHelper/main.swift -o "$APP/Contents/MacOS/TactoraKeyboardHelper"
 mkdir -p "$APP/Contents/Library/LaunchDaemons"
 cp Resources/LaunchDaemons/local.tango.macbglive.keyboard-helper.plist "$APP/Contents/Library/LaunchDaemons/"

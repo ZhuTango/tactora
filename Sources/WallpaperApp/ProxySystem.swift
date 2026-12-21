@@ -1,0 +1,264 @@
+import Foundation
+import Security
+import SystemConfiguration
+
+enum ProxySystemError: Int32, LocalizedError {
+    case unavailable = 30, conflict, authorization, busy, journal, apply, restore, helper
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: return "当前网络服务不支持系统代理。请检查网络连接。"
+        case .conflict: return "已有系统代理或自动代理。请先在 Clash Verge 等工具中关闭系统代理。"
+        case .authorization: return "macOS 未允许更改网络设置。请使用有权限的账户并同意系统授权。"
+        case .busy: return "网络设置正在使用中，请稍后重试。"
+        case .journal: return "无法读写系统代理恢复记录。请检查方寸的数据目录。"
+        case .apply: return "macOS 未能应用系统代理设置。"
+        case .restore: return "系统代理尚未恢复。请重试关闭，或在系统设置的网络代理中检查本地代理。"
+        case .helper: return "无法启动系统代理保护进程，请检查方寸安装包。"
+        }
+    }
+}
+
+// All calls are serialized by the proxy controller. The helper runs as the
+// logged-in user, holds the authorization and restores on EOF, even after a crash.
+final class ProxySystem {
+    private let directory: URL
+    private let recoveryBackend: () -> ProxyPreferences
+    private var child: Process?
+    private var writer: FileHandle?
+
+    init(directory: URL, recoveryBackend: @escaping () -> ProxyPreferences = MacProxyPreferences.init) {
+        self.directory = directory
+        self.recoveryBackend = recoveryBackend
+    }
+
+    deinit { try? writer?.close() }
+
+    // Keep ownership even if the user changes Wi-Fi / Ethernet mid-session.
+    var isEnabled: Bool {
+        child?.isRunning == true || FileManager.default.fileExists(atPath: ProxyLease.record(in: directory).path)
+    }
+
+    func enable(port: Int) throws {
+        guard (1...65535).contains(port) else { throw ProxySystemError.unavailable }
+        guard !isEnabled else { throw ProxySystemError.busy }
+        guard let folder = Bundle.main.executableURL?.deletingLastPathComponent() else { throw ProxySystemError.helper }
+        let process = Process()
+        process.executableURL = folder.appendingPathComponent("TactoraProxyGuard")
+        process.arguments = [directory.path, String(port)]
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { throw ProxySystemError.helper }
+        let ready = try? output.fileHandleForReading.read(upToCount: 1)
+        guard ready?.first == 1 else {
+            try? input.fileHandleForWriting.close()
+            process.waitUntilExit()
+            throw ProxySystemError(rawValue: process.terminationStatus) ?? .helper
+        }
+        writer = input.fileHandleForWriting
+        child = process
+    }
+
+    func disable() throws {
+        try? writer?.close()
+        writer = nil
+        if let process = child {
+            process.waitUntilExit()
+            child = nil
+            // If restoration was explicitly denied, don't immediately prompt again.
+            if process.terminationReason == .exit,
+               let error = ProxySystemError(rawValue: process.terminationStatus) { throw error }
+        }
+        try recover()
+    }
+
+    func recover() throws {
+        guard child?.isRunning != true, isEnabled else { return }
+        try ProxyLease(directory: directory, backend: recoveryBackend()).restore()
+    }
+}
+
+// The backend provides an exclusive read-modify-write transaction. Keeping it
+// separate lets the crash and rollback tests run without any network privileges.
+protocol ProxyPreferences {
+    func currentService() throws -> String
+    func update(service: String, restoring: Bool, _ edit: (inout [String: Any]) throws -> Void) throws
+}
+
+final class MacProxyPreferences: ProxyPreferences {
+    private var authorization: AuthorizationRef?
+    deinit { if let authorization { AuthorizationFree(authorization, []) } }
+
+    func currentService() throws -> String {
+        guard let active = SCDynamicStoreCopyProxies(nil) as? [String: Any] else { throw ProxySystemError.unavailable }
+        try ProxyLease.checkConflict(active)
+        for protocolName in ["IPv4", "IPv6"] {
+            let key = "State:/Network/Global/\(protocolName)" as CFString
+            if let state = SCDynamicStoreCopyValue(nil, key) as? [String: Any],
+               let id = state["PrimaryService"] as? String { return id }
+        }
+        throw ProxySystemError.unavailable
+    }
+
+    func update(service id: String, restoring: Bool, _ edit: (inout [String: Any]) throws -> Void) throws {
+        if authorization == nil {
+            guard AuthorizationCreate(nil, nil, [], &authorization) == errAuthorizationSuccess else {
+                throw ProxySystemError.authorization
+            }
+        }
+        guard let prefs = SCPreferencesCreateWithAuthorization(nil, "Tactora" as CFString, nil, authorization),
+              SCPreferencesLock(prefs, false) else {
+            throw SCError() == kSCStatusPrefsBusy ? ProxySystemError.busy : ProxySystemError.authorization
+        }
+        defer { SCPreferencesUnlock(prefs) }
+        guard let service = SCNetworkServiceCopy(prefs, id as CFString),
+              let proxies = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies) else {
+            throw ProxySystemError.unavailable
+        }
+        if !restoring {
+            guard SCNetworkServiceGetEnabled(service), SCNetworkProtocolGetEnabled(proxies),
+                  try currentService() == id else { throw ProxySystemError.unavailable }
+        }
+        let original = SCNetworkProtocolGetConfiguration(proxies) as? [String: Any] ?? [:]
+        var updated = original
+        try edit(&updated)
+        if !(original as NSDictionary).isEqual(to: updated) {
+            guard SCNetworkProtocolSetConfiguration(proxies, updated as CFDictionary),
+                  SCPreferencesCommitChanges(prefs) else { throw ProxySystemError.apply }
+        }
+        // Retry applying a committed restoration if a previous apply failed.
+        guard SCPreferencesApplyChanges(prefs) else { throw ProxySystemError.apply }
+    }
+}
+
+final class ProxyLease {
+    private static let protocols = ["HTTP", "HTTPS", "SOCKS"]
+    private let backend: ProxyPreferences
+    private let file: URL
+    private let lock: Int32
+    private var active: Record?
+
+    static func record(in directory: URL) -> URL {
+        directory.appendingPathComponent("system-proxy.plist")
+    }
+
+    init(directory: URL, backend: ProxyPreferences) throws {
+        self.backend = backend
+        file = Self.record(in: directory)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch { throw ProxySystemError.journal }
+        let fd = open(file.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw ProxySystemError.journal }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw ProxySystemError.busy
+        }
+        lock = fd
+    }
+
+    deinit { close(lock) }
+
+    // Save only fields we actually change. No PAC scripts, credentials or
+    // unrelated settings enter the journal. Enabled endpoints are never taken.
+    private struct Endpoint: Codable {
+        let hasEnableFlag: Bool
+        let host: String?
+        let port: Int?
+    }
+
+    private struct Record: Codable {
+        let service: String
+        let port: Int
+        let endpoints: [String: Endpoint]
+    }
+
+    static func checkConflict(_ config: [String: Any]) throws {
+        for name in protocols + ["ProxyAutoConfig", "ProxyAutoDiscovery"] {
+            if let value = config[name + "Enable"], (value as? NSNumber)?.intValue != 0 {
+                throw ProxySystemError.conflict
+            }
+        }
+    }
+
+    func enable(port: Int) throws {
+        guard (1...65535).contains(port) else { throw ProxySystemError.unavailable }
+        guard active == nil, !FileManager.default.fileExists(atPath: file.path) else { throw ProxySystemError.busy }
+        let service = try backend.currentService()
+        do {
+            try backend.update(service: service, restoring: false) { config in
+                try Self.checkConflict(config)
+                var saved: [String: Endpoint] = [:]
+                for name in Self.protocols {
+                    let host = config[name + "Proxy"], oldPort = config[name + "Port"]
+                    guard (host == nil || host is String), (oldPort == nil || oldPort is Int) else {
+                        throw ProxySystemError.unavailable
+                    }
+                    saved[name] = Endpoint(hasEnableFlag: config[name + "Enable"] != nil,
+                                           host: host as? String, port: oldPort as? Int)
+                    config[name + "Enable"] = 1
+                    config[name + "Proxy"] = "127.0.0.1"
+                    config[name + "Port"] = port
+                }
+                // Persist before committing so recovery also covers a torn start.
+                let record = Record(service: service, port: port, endpoints: saved)
+                do { try PropertyListEncoder().encode(record).write(to: file, options: .atomic) }
+                catch { throw ProxySystemError.journal }
+                active = record
+            }
+        } catch {
+            try restore()
+            throw error
+        }
+    }
+
+    func restore() throws {
+        let record: Record
+        if let active {
+            record = active
+        } else {
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            guard let data = try? Data(contentsOf: file),
+                  let saved = try? PropertyListDecoder().decode(Record.self, from: data),
+                  Set(saved.endpoints.keys) == Set(Self.protocols),
+                  (1...65535).contains(saved.port) else { throw ProxySystemError.journal }
+            record = saved
+        }
+        do {
+            try backend.update(service: record.service, restoring: true) { config in
+                for (name, old) in record.endpoints {
+                    // A different app or the user may have taken over just one protocol.
+                    guard (config[name + "Enable"] as? NSNumber)?.intValue == 1,
+                          config[name + "Proxy"] as? String == "127.0.0.1",
+                          config[name + "Port"] as? Int == record.port else { continue }
+                    config[name + "Enable"] = old.hasEnableFlag ? 0 : nil
+                    config[name + "Proxy"] = old.host
+                    config[name + "Port"] = old.port
+                }
+            }
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            active = nil
+        } catch { throw ProxySystemError.restore }
+    }
+
+    static func runGuard(directory: URL, port: Int, backend: ProxyPreferences) -> Int32 {
+        signal(SIGPIPE, SIG_IGN)
+        // The record may contain a previous proxy host. Keep it owner-only.
+        umask(0o077)
+        do {
+            let lease = try ProxyLease(directory: directory, backend: backend)
+            try lease.enable(port: port)
+            var byte: UInt8 = 1
+            if write(STDOUT_FILENO, &byte, 1) == 1 {
+                while read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR {}
+            }
+            try lease.restore()
+            return 0
+        } catch {
+            return ((error as? ProxySystemError) ?? .helper).rawValue
+        }
+    }
+}

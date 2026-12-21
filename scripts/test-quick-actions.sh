@@ -12,5 +12,6 @@ app_sources=()
 for source in Sources/WallpaperApp/*.swift; do
     if [[ "$source" != Sources/WallpaperApp/main.swift ]]; then app_sources+=("$source"); fi
 done
-xcrun swiftc -parse-as-library Sources/WallpaperCore/*.swift Sources/ToolCore/*.swift "${app_sources[@]}" scripts/QuickActionUIChecks.swift -o .build/quick-action-ui-checks
+source scripts/proxy-flags.sh
+xcrun swiftc -parse-as-library "${proxy_flags[@]}" Sources/WallpaperCore/*.swift Sources/ToolCore/*.swift "${app_sources[@]}" scripts/QuickActionUIChecks.swift -o .build/quick-action-ui-checks
 .build/quick-action-ui-checks

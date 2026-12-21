@@ -1,0 +1,4 @@
+module ProxyYAML [system] {
+    header "shim.h"
+    export *
+}

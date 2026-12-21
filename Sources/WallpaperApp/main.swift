@@ -68,6 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let keyboardManager = KeyboardManager()
     private let calendarTool = CalendarTool()
     private let activityWindow = ActivityWindow()
+    private let proxy = ProxyModel()
+    private var proxyWindow: ProxyWindow?
+    @objc private func showProxy() {
+        if proxyWindow == nil { proxyWindow = ProxyWindow(model: proxy) }
+        proxyWindow?.present()
+    }
     @objc private func showActivity() { activityWindow.present() }
     private let fanControl = FanControlManager()
     private var ocr: OCRManager!
@@ -106,10 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     rpm: snapshot.fans.sorted { $0.id < $1.id }.map { Int($0.actual.rounded()) },
                                     controlled: fan.active)
         }
+        activityWindow.showProxy = { [weak self] in self?.showProxy() }
         activityWindow.showFans = { [weak self] in self?.showFanSettings() }
         activityWindow.showAwake = { [weak self] in self?.showClipboardSettings(); self?.clipboardSettings?.selectSection("awake") }
         activityWindow.configurePanel { [weak self] in self?.monitorShortcut.shortcut?.label }
         activityWindow.start()
+        proxy.launch()
         fanControl.onTelemetryChange = { [weak self] in self?.updateFanMenuReading() }
         fanControl.onDisplayChange = { [weak self] in self?.updateMenu(); self?.updateFanMenuReading() }
         Task {
@@ -402,6 +410,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         self.menu.addItem(.separator())
+        let proxyItem = add(proxy.menuTitle, to: self.menu, action: #selector(showProxy))
+        proxyItem.toolTip = proxy.error ?? proxy.library.current?.name
         let activityItem = add(AppLanguage.english ? "System Monitor…" : "系统监控…", to: self.menu, action: #selector(showActivity))
         if monitorShortcut.status.isEmpty, let shortcut = monitorShortcut.shortcut { applyShortcut(shortcut, to: activityItem) }
         #if arch(arm64)
@@ -980,6 +990,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.clipboardSettings = nil
                 self.quickWindow?.close()
                 self.quickWindow = nil
+                self.proxyWindow?.close()
+                self.proxyWindow = nil
                 self.calendarTool.refresh()
                 self.updateMenu()
                 self.showSettings()
@@ -1040,6 +1052,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quit() { NSApp.terminate(nil) }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard proxy.running || proxy.system || proxy.busy else { return .terminateNow }
+        Task {
+            let ready = await proxy.shutdown()
+            if !ready { showProxy() }
+            sender.reply(toApplicationShouldTerminate: ready)
+        }
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         for task in selections.values { task.cancel() }

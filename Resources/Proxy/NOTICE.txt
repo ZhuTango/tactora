@@ -1,0 +1,10 @@
+Mihomo Meta v1.19.35 — Copyright The Mihomo contributors, GNU GPL v3
+https://github.com/MetaCubeX/mihomo/tree/v1.19.35
+Corresponding source and build instructions:
+https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz
+https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35
+Tactora invokes the upstream darwin-arm64 binary as a separate executable, signed locally.
+See Mihomo-GPL-3.0.txt for the full license.
+
+libyaml 0.2.5 — https://github.com/yaml/libyaml
+See libyaml-MIT.txt for copyright and license.

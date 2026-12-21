@@ -1,0 +1,136 @@
+import Foundation
+
+// The executable doubles as a stub TactoraProxyGuard; no test instantiates
+// MacProxyPreferences or applies changes to the machine's network services.
+private final class StubPreferences: ProxyPreferences {
+    var primary = "service-A"
+    var updating: [String] = []
+    var applyFailures = 0
+    var deny = false
+    var config: [String: Any] = ["HTTPEnable": 0, "HTTPProxy": "old.local", "HTTPPort": 8111,
+                                  "ExceptionsList": ["*.example"], "ProxyAutoConfigURLString": "private"]
+    func currentService() throws -> String { primary }
+
+    func update(service: String, restoring: Bool, _ edit: (inout [String: Any]) throws -> Void) throws {
+        if deny { throw ProxySystemError.authorization }
+        updating.append(service)
+        var staged = config
+        try edit(&staged)
+        config = staged
+        if applyFailures > 0 {
+            applyFailures -= 1
+            throw ProxySystemError.apply
+        }
+    }
+}
+
+@main
+private enum ProxySystemChecks {
+    static let port = 39788
+
+    static func expect(_ failure: ProxySystemError, _ action: () throws -> Void) {
+        do { try action(); fatalError("Expected \(failure)") }
+        catch { precondition(error as? ProxySystemError == failure, error.localizedDescription) }
+    }
+
+    static func main() throws {
+        let args = CommandLine.arguments
+        if (args[0] as NSString).lastPathComponent == "TactoraProxyGuard" {
+            let backend = StubPreferences()
+            if args[2] == "39789" { backend.deny = true }
+            exit(ProxyLease.runGuard(directory: URL(fileURLWithPath: args[1]),
+                                     port: Int(args[2])!, backend: backend))
+        }
+        if args.count == 3 && args[1] == "crash" {
+            let proxy = ProxySystem(directory: URL(fileURLWithPath: args[2]), recoveryBackend: StubPreferences.init)
+            try proxy.enable(port: port)
+            precondition(proxy.isEnabled)
+            _exit(0) // Simulate sudden death without cleanup or object destruction.
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = ProxyLease.record(in: dir)
+        let backend = StubPreferences()
+        let initial = backend.config
+        var lease: ProxyLease? = try ProxyLease(directory: dir, backend: backend)
+        expect(.busy) { _ = try ProxyLease(directory: dir, backend: backend) }
+        expect(.unavailable) { try lease!.enable(port: 65536) }
+
+        for key in ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"] {
+            backend.config = initial
+            backend.config[key] = 1
+            expect(.conflict) { try lease!.enable(port: port) }
+            precondition(!FileManager.default.fileExists(atPath: file.path))
+        }
+        print("PASS: refuse competing proxies, PAC, invalid ports and concurrent ownership")
+
+        backend.config = initial
+        try lease!.enable(port: port)
+        for name in ["HTTP", "HTTPS", "SOCKS"] {
+            precondition(backend.config[name + "Enable"] as? Int == 1)
+            precondition(backend.config[name + "Proxy"] as? String == "127.0.0.1")
+            precondition(backend.config[name + "Port"] as? Int == port)
+        }
+        let journal = try Data(contentsOf: file)
+        precondition(journal.range(of: Data("private".utf8)) == nil)
+        try lease!.restore()
+        try lease!.restore()
+        precondition((backend.config as NSDictionary).isEqual(to: initial))
+        try lease!.enable(port: port)
+        try FileManager.default.removeItem(at: file)
+        try lease!.restore()
+        precondition((backend.config as NSDictionary).isEqual(to: initial))
+        print("PASS: enable and idempotent restoration preserve disabled values, missing keys and bypasses")
+
+        try lease!.enable(port: port)
+        lease = nil
+        backend.primary = "service-B"
+        backend.config["HTTPPort"] = 9000
+        backend.config["ExceptionsList"] = ["*.changed"]
+        lease = try ProxyLease(directory: dir, backend: backend)
+        try lease!.restore()
+        precondition(backend.updating.last == "service-A")
+        precondition(backend.config["HTTPPort"] as? Int == 9000 && backend.config["HTTPEnable"] as? Int == 1)
+        precondition(backend.config["ExceptionsList"] as? [String] == ["*.changed"])
+        precondition(backend.config["HTTPSPort"] == nil && backend.config["SOCKSPort"] == nil)
+        print("PASS: journal recovery after service change preserves other apps' edits")
+
+        backend.config = initial
+        backend.applyFailures = 1
+        expect(.apply) { try lease!.enable(port: port) }
+        precondition((backend.config as NSDictionary).isEqual(to: initial))
+        backend.applyFailures = 2
+        expect(.restore) { try lease!.enable(port: port) }
+        precondition(FileManager.default.fileExists(atPath: file.path))
+        try lease!.restore()
+        precondition(!FileManager.default.fileExists(atPath: file.path))
+        try Data("invalid".utf8).write(to: file)
+        expect(.journal) { try lease!.restore() }
+        try FileManager.default.removeItem(at: file)
+        try lease!.enable(port: port)
+        lease = nil
+        let recovery = ProxySystem(directory: dir, recoveryBackend: { backend })
+        try recovery.recover()
+        precondition(!recovery.isEnabled && (backend.config as NSDictionary).isEqual(to: initial))
+        print("PASS: rollback, failed restore retry, corrupt journal and app restart recovery")
+
+        let system = ProxySystem(directory: dir, recoveryBackend: StubPreferences.init)
+        expect(.authorization) { try system.enable(port: 39789) }
+        try system.enable(port: port)
+        precondition(system.isEnabled)
+        try system.disable()
+        precondition(!system.isEnabled)
+        print("PASS: guard IPC propagates authorization errors and restores on normal stop")
+
+        let client = Process()
+        client.executableURL = Bundle.main.executableURL!
+        client.arguments = ["crash", dir.path]
+        try client.run()
+        client.waitUntilExit()
+        precondition(client.terminationStatus == 0)
+        for _ in 0..<100 where system.isEnabled { Thread.sleep(forTimeInterval: 0.02) }
+        precondition(!system.isEnabled)
+        print("PASS: guard restores after abrupt application exit")
+    }
+}
