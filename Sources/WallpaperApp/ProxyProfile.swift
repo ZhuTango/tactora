@@ -51,7 +51,7 @@ enum ProxyProfile {
         guard folder >= 0 else { throw failure }
         defer { close(folder) }
         let source = try file(filename, in: folder)
-        // The file is already local. Only keep a link if it can be refreshed securely.
+        // The file is already local. Keep a refresh URL only for supported web subscriptions.
         let address = type == "remote" ? (try? ProxyFiles.subscriptionURL(item["url"] as? String ?? "")) : nil
         let name = (item["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let usable = !name.isEmpty && name != "null" && name != "~" && !name.contains("://") && !name.contains("?")

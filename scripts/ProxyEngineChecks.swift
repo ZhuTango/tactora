@@ -5,7 +5,7 @@ import Darwin
 struct ProxyEngineChecks {
     static let files = FileManager.default
 
-    static func vergeHTTP(binaries: URL, source: Data) async throws {
+    static func vergeHTTP(binaries: URL, source: Data, updated: Data) async throws {
         let verge = binaries.appendingPathComponent("模拟 Verge")
         let profiles = verge.appendingPathComponent("profiles")
         let directory = binaries.appendingPathComponent("离线迁移")
@@ -23,53 +23,60 @@ struct ProxyEngineChecks {
         try files.createDirectory(at: profiles, withIntermediateDirectories: true)
         try Data(index.utf8).write(to: verge.appendingPathComponent("profiles.yaml"))
         try source.write(to: profiles.appendingPathComponent("demo.yaml"))
-        let engine = ProxyEngine(directory: directory, binaries: binaries, download: { _ in
-            fatalError("offline import must never download or refresh an HTTP subscription")
-        })
+        let fixture = Subscription(address: address, responses: [updated])
+        let engine = ProxyEngine(directory: directory, binaries: binaries, download: { try await fixture.fetch($0) })
         try await engine.load()
         try await engine.importVerge(verge)
         let entry = await engine.library.current!
-        check(entry.source == source && entry.address == nil && entry.vergeSnapshot == true,
-              "HTTP subscription must become a local copy")
-        let saved = try Data(contentsOf: library)
+        check(entry.source == source && entry.address?.absoluteString == address,
+              "HTTP subscription must import local data and retain its address")
         let stored = try ProxyLibrary.load(in: directory).current!
-        check(stored.address == nil && stored.vergeSnapshot == true && !stored.name.contains("private_value"),
-              "insecure address saved as metadata")
+        check(stored.address == entry.address && !stored.name.contains("private_value"), "subscription metadata")
+        check(try permissions(library) == 0o600, "private subscription library")
         try await engine.start(onExit: {})
-        let snapshot = try await engine.state().api!.snapshot()
+        let api = await engine.state().api!
+        let snapshot = try await api.snapshot()
         check(snapshot.groups.first { $0.name == "线路" }?.nodes.contains("测试节点") == true, "offline node missing")
+        check(await fixture.responses.count == 1, "Verge import should use local data without downloading")
         try await engine.refresh(entry.id)
-        check(try Data(contentsOf: library) == saved, "offline refresh changed library")
-        for data in [saved, try Data(contentsOf: directory.appendingPathComponent("config.yaml"))] {
-            check(data.range(of: Data("private_value".utf8)) == nil, "HTTP token leaked to disk")
-        }
+        check(await fixture.responses.isEmpty, "manual refresh did not download")
+        let refreshed = try ProxyLibrary.load(in: directory).current!
+        check(refreshed.id == entry.id && refreshed.address == entry.address && refreshed.source == updated,
+              "Verge refresh lost subscription identity")
+        check(try await api.snapshot().groups.first?.name == "试用", "Verge subscription hot reload")
+        let runtime = try Data(contentsOf: directory.appendingPathComponent("config.yaml"))
+        check(runtime.range(of: Data("private_value".utf8)) == nil, "HTTP token leaked into core config")
         try await engine.stop()
-        print("PASS: synthetic Clash Verge HTTP subscription imported offline with no URL retention or refresh")
+        print("PASS: Clash Verge HTTP subscription imported offline, retained privately and refreshed on demand")
     }
 
     actor Subscription {
-        static let address = "https://test.invalid/sub?token=PRIVATE"
+        let address: String
         var responses: [Data?]
 
-        init(_ responses: [Data?]) { self.responses = responses }
+        init(address: String, responses: [Data?]) {
+            self.address = address
+            self.responses = responses
+        }
 
         func fetch(_ url: URL) throws -> Data {
-            precondition(url.absoluteString == Self.address && !responses.isEmpty)
+            precondition(url.absoluteString == address && !responses.isEmpty)
             guard let data = responses.removeFirst() else { throw URLError(.notConnectedToInternet) }
             return data
         }
     }
 
-    static func subscriptions(binaries: URL, first: Data, updated: Data, invalid: Data) async throws {
-        let fixture = Subscription([first, updated, invalid, nil, first])
-        let directory = binaries.appendingPathComponent("模拟订阅")
+    static func subscriptions(scheme: String, binaries: URL, first: Data, updated: Data, invalid: Data) async throws {
+        let address = "\(scheme)://test.invalid/sub?token=PRIVATE"
+        let fixture = Subscription(address: address, responses: [first, updated, invalid, nil, first])
+        let directory = binaries.appendingPathComponent("模拟订阅-\(scheme)")
         let library = directory.appendingPathComponent("profiles.plist")
         let engine = ProxyEngine(directory: directory, binaries: binaries, download: { try await fixture.fetch($0) })
         try await engine.load()
-        try await engine.subscribe(" " + Subscription.address + "\n", name: " 本地测试 ")
+        try await engine.subscribe(" " + address + "\n", name: " 本地测试 ")
         let initial = await engine.library.current!
         check(initial.source == first && initial.name == "本地测试", "subscription import")
-        check(initial.address?.absoluteString == Subscription.address, "subscription address")
+        check(initial.address?.absoluteString == address, "subscription address")
         try await engine.start(onExit: {})
         let api = await engine.state().api!
         try await engine.refresh(initial.id)
@@ -84,14 +91,14 @@ struct ProxyEngineChecks {
             check(try Data(contentsOf: library) == saved, failure + " changed disk")
             check(try await api.snapshot().groups.first?.name == "试用", failure + " changed core")
         }
-        try await engine.subscribe(Subscription.address, name: "重复添加")
+        try await engine.subscribe(address, name: "重复添加")
         let final = try ProxyLibrary.load(in: directory)
         check(final.entries.count == 1 && final.selected == initial.id, "duplicate subscription")
         check(final.current?.source == first && final.current?.name == initial.name, "refresh on duplicate")
         check(try await api.snapshot().groups.first?.name == "线路", "duplicate subscription hot reload")
         check(await fixture.responses.isEmpty, "unexpected number of subscription requests")
         try await engine.stop()
-        print("PASS: simulated HTTPS subscription import, refresh, error recovery and deduplication")
+        print("PASS: simulated \(scheme.uppercased()) subscription import, refresh, error recovery and deduplication")
     }
 
     static func check(_ condition: Bool, _ description: String, line: UInt = #line) {
@@ -189,10 +196,13 @@ struct ProxyEngineChecks {
         try Data(profile.replacingOccurrences(of: "线路", with: "试用").utf8).write(to: second)
         try Data(profile.replacingOccurrences(of: "DIRECT", with: "PRIVATE_missing").utf8).write(to: invalid)
 
-        let engine = ProxyEngine(directory: directory, binaries: binaries)
+        let engine = ProxyEngine(directory: directory, binaries: binaries, download: { _ in
+            fatalError("invalid subscription must not reach downloader")
+        })
         try await engine.load()
         await reject { try await engine.start(onExit: {}) }
-        await reject { try await engine.subscribe("http://test.invalid/PRIVATE", name: "") }
+        await reject { try await engine.subscribe("ftp://test.invalid/PRIVATE", name: "") }
+        await reject { try await engine.subscribe("http://test.invalid/#PRIVATE", name: "") }
         await reject { try await engine.subscribe("https://PRIVATE@test.invalid/", name: "") }
         try await engine.options(start: false, system: true, update: true)
         try await engine.importFile(first)
@@ -286,8 +296,10 @@ struct ProxyEngineChecks {
         try await restarted.remove(primary)
         check(try ProxyLibrary.load(in: directory).entries.isEmpty, "profile removal")
         print("PASS: restart, persisted rules and node, controller secret rotation, core crash cleanup and deletion")
-        try await subscriptions(binaries: binaries, first: Data(contentsOf: first),
-                                updated: Data(contentsOf: second), invalid: Data(contentsOf: invalid))
-        try await vergeHTTP(binaries: binaries, source: Data(contentsOf: first))
+        for scheme in ["http", "https"] {
+            try await subscriptions(scheme: scheme, binaries: binaries, first: Data(contentsOf: first),
+                                    updated: Data(contentsOf: second), invalid: Data(contentsOf: invalid))
+        }
+        try await vergeHTTP(binaries: binaries, source: Data(contentsOf: first), updated: Data(contentsOf: second))
     }
 }

@@ -81,9 +81,10 @@ enum ProxyFiles {
 
     static func subscriptionURL(_ input: String) throws -> URL {
         guard let url = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty,
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.fragment == nil else {
-            throw ProxyProblem("请输入 HTTPS 订阅地址。")
+            throw ProxyProblem("请输入有效的 HTTP 或 HTTPS 订阅地址。")
         }
         return url
     }
@@ -94,8 +95,61 @@ enum ProxyFiles {
                         completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     }
 
+    // Scope plain HTTP to subscriptions without relaxing App Transport Security
+    // for the rest of the app. Pass the URL over stdin, never via argv or a shell.
+    private static func httpSubscription(_ url: URL) async throws -> Data {
+        let text = url.absoluteString
+        guard text.utf8.count <= 16_384, !text.contains("\\"), !text.contains("\""),
+              text.rangeOfCharacter(from: .controlCharacters) == nil else { throw URLError(.badURL) }
+        let process = Process()
+        let input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        process.arguments = ["-q", "--silent", "--globoff", "--proto", "=http",
+                             "--user-agent", "clash.meta/Tactora", "--max-time", "45",
+                             "--max-filesize", String(limit), "--write-out", "%{http_code}", "--config", "-"]
+        process.environment = [:]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try Task.checkCancellation()
+        try process.run()
+        return try await withTaskCancellationHandler {
+            defer {
+                try? input.fileHandleForWriting.close()
+                try? output.fileHandleForReading.close()
+                if process.isRunning { process.terminate() }
+                process.waitUntilExit()
+            }
+            try Task.checkCancellation()
+            _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            try input.fileHandleForWriting.write(contentsOf: Data("url = \"\(text)\"\n".utf8))
+            try input.fileHandleForWriting.close()
+            var body = Data()
+            for try await byte in output.fileHandleForReading.bytes {
+                guard body.count < limit + 3 else { throw URLError(.dataLengthExceedsMaximum) }
+                body.append(byte)
+            }
+            process.waitUntilExit()
+            try Task.checkCancellation()
+            guard process.terminationStatus == 0, body.count > 3, body.suffix(3) == Data("200".utf8)
+            else { throw URLError(.badServerResponse) }
+            body.removeLast(3)
+            return body
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+    }
+
     static func download(_ url: URL, geo: Bool = false) async throws -> Data {
-        _ = try subscriptionURL(url.absoluteString)
+        let url = try subscriptionURL(url.absoluteString)
+        if url.scheme?.lowercased() == "http" {
+            guard !geo else { throw ProxyProblem("地理规则数据仅支持 HTTPS。") }
+            do { return try await httpSubscription(url) }
+            catch {
+                try Task.checkCancellation()
+                throw ProxyProblem("HTTP 订阅获取失败。请检查网络、有效期和地址，使用不跳转且不超过 8 MB 的直链。")
+            }
+        }
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil

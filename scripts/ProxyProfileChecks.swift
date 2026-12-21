@@ -66,7 +66,11 @@ struct ProxyProfileChecks {
         try manifest(name: "'\(link)'")
         let hidden = try ProxyProfile.vergeEntry(directory: root)
         precondition(hidden.name == "Clash Verge")
-        for invalid in ["http://example.invalid/private_value", "", "null", "file:///private_value",
+        let http = "http://example.invalid/private_value"
+        try manifest(url: http)
+        let plain = try ProxyProfile.vergeEntry(directory: root)
+        precondition(plain.address?.absoluteString == http && plain.source == sample && plain.vergeSnapshot == nil)
+        for invalid in ["", "null", "file:///private_value",
                         "https://private_value@example.invalid/"] {
             try manifest(url: invalid)
             let snapshot = try ProxyProfile.vergeEntry(directory: root)
@@ -89,7 +93,7 @@ struct ProxyProfileChecks {
         try manager.moveItem(at: folder, to: moved)
         try manager.createSymbolicLink(at: folder, withDestinationURL: moved)
         expectFailure()
-        print("PASS: active Verge profile only, HTTPS or offline snapshot, private errors, duplicate and unsafe paths rejected")
+        print("PASS: active Verge profile only, HTTP, HTTPS or offline snapshot, private errors, duplicate and unsafe paths rejected")
     }
 
     static func main() async throws {

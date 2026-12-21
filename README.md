@@ -2,7 +2,7 @@
 
 项目仓库：[ZhuTango/tactora](https://github.com/ZhuTango/tactora)。面向 macOS 的轻量工具合集，后续工具统一接入菜单栏与设置。
 
-原生 Swift / AppKit macOS 菜单栏工具，包含多屏桌面背景、剪贴板历史、窗口与应用切换、截图识字、文本处理和统一设置。当前版本 **1.42.1（本地开发构建 211）**，支持 macOS 13 及以上。
+原生 Swift / AppKit macOS 菜单栏工具，包含多屏桌面背景、剪贴板历史、窗口与应用切换、截图识字、文本处理和统一设置。当前版本 **1.42.1（本地开发构建 212）**，支持 macOS 13 及以上。
 
 正式安装包为 Apple Silicon（arm64），使用固定本地开发证书签名，**不是 Developer ID 签名且未经过 Apple 公证**。下载与已知问题见 [最新正式版下载与发布说明](https://github.com/ZhuTango/tactora/releases/latest)。
 
@@ -34,7 +34,7 @@
 
 菜单栏点「方寸 → 网络代理…」，也可从「系统监控 → 网络」打开。首次使用按以下步骤操作。
 
-1. 在「配置与订阅」选择「从 Clash Verge 导入…」并确认，或选择本地 YAML、输入 HTTPS 订阅直链。迁移只读取当前配置及其有效的 HTTPS 地址，不改动原应用，不迁移脚本和覆写设置。若当前订阅使用 HTTP 或缺少有效的 HTTPS 地址，方寸只导入已下载的本地副本。此副本不自动更新，需要时可重新导入。若之前已启动内核，导入成功后立即使用新配置。
+1. 在「配置与订阅」选择「从 Clash Verge 导入…」并确认，或选择本地 YAML、输入 HTTP 或 HTTPS 订阅直链。迁移只读取当前配置及其有效的 HTTP 或 HTTPS 地址，不改动原应用，不迁移脚本和覆写设置。没有有效订阅地址时只导入本地副本。构建 211 已导入的本地副本可重新从 Clash Verge 导入或手动添加链接以启用更新。若之前已启动内核，导入成功后立即使用新配置。
 2. 点击「启动内核」，在「节点」选择代理组和节点。可选整组测速或选择最快的可用节点。测速会经节点访问 www.gstatic.com。规则模式按配置分流，全局模式通过 GLOBAL 组，直连模式直接访问目标。
 3. 需要接管系统流量时，先在原客户端关闭系统代理和 TUN，再在方寸开启「系统代理」。macOS 可能要求授权。应用也可单独使用窗口显示的本机 HTTP/SOCKS5 混合端口，优先使用 17890，端口占用时自动换用空闲端口。
 4. 关闭系统代理或停止内核，方寸会恢复仍由自己管理的设置。遇到其他代理或 PAC 会取消接管。仅处理启用时的主网络服务，切换 Wi-Fi 和以太网后请重新开关。若恢复失败，请先在系统设置里检查该网络服务的 HTTP、HTTPS、SOCKS 代理，确认方寸列出的本机端口已解除。
@@ -42,6 +42,7 @@
 「分流规则」可编辑每份配置的优先规则，每行一条，清空后恢复订阅规则。「连接」显示经过本内核的连接并支持断开。「设置」可选随方寸启动、自动接管系统代理和每 12 小时更新订阅。登录时启动需同时打开方寸「设置 → 通用 → 登录 Mac 时自动启动」。更新会先校验再应用，校验失败保留旧配置。
 
 - 支持带内联节点的 Clash / Mihomo YAML，限制 8 MiB。暂不支持外部节点或规则提供器、复杂逻辑规则、YAML 别名、脚本、订阅重定向和 TUN。系统代理只覆盖遵循系统代理设置的应用。
+- HTTP 订阅可手动和自动更新。HTTP 明文传输地址、凭据和节点内容，网络中的第三方可能读取或修改响应。只在可信网络中使用，建议优先选用 HTTPS。
 - 配置、节点凭据、订阅地址以本机文件保存在 `~/Library/Application Support/Tactora/Proxy/`，目录权限 0700，配置文件权限 0600，未额外加密。只导入可信来源，请勿分享此目录。运行时控制端口仅监听回环地址，密钥每次启动重新生成。
 - GEOIP、GEOSITE 首次使用会从 GitHub 获取固定版本数据库并校验 SHA-256。内核随应用更新，许可和对应源码链接见 [第三方组件说明](Resources/Proxy/NOTICE.txt)。对外分发前需核对对应源码的提供方式和许可要求。
 
@@ -217,7 +218,7 @@ OUTPUT_APP='.build/release/方寸.app' bash scripts/build.sh
 
 ```sh
 bash scripts/prepare-mihomo.sh
-for test in profile api engine runner system ui; do
+for test in profile api download engine runner system ui; do
     bash "scripts/test-proxy-$test.sh" || exit 1
 done
 ```

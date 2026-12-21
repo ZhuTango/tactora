@@ -94,8 +94,8 @@ struct ProxyDashboard: View {
             Button(t("取消", "Cancel"), role: .cancel) {}
             Button(t("导入并使用", "Import and Use")) { model.importVerge() }
         } message: {
-            Text(t("方寸会保存当前配置和有效的 HTTPS 订阅地址。HTTP 订阅仅导入已下载的本地副本，不能自动更新。不会修改 Clash Verge 或导入脚本与覆写。内核运行时立即切换。",
-                   "Tactora saves the active profile and valid HTTPS subscription URL. HTTP subscriptions import as local copies without automatic updates. Scripts and overrides are skipped. Clash Verge stays unchanged. A running core switches immediately."))
+            Text(t("方寸会保存当前配置和有效的 HTTP 或 HTTPS 订阅地址。HTTP 更新会明文传输订阅凭据。不会修改 Clash Verge 或导入脚本与覆写。内核运行时立即切换。",
+                   "Tactora saves the active profile and its HTTP or HTTPS subscription URL. HTTP updates send credentials in clear text. Scripts and overrides are skipped. Clash Verge stays unchanged. A running core switches immediately."))
         }
         .alert(t("删除此配置？", "Delete this profile?"), isPresented: Binding(get: { deleting != nil },
                set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
@@ -222,8 +222,8 @@ struct ProxyDashboard: View {
             }
             if model.library.entries.isEmpty {
                 empty("doc.badge.plus", t("导入第一份代理配置", "Import your first profile"),
-                      t("选择含内联节点的 Clash / Mihomo 文件，或添加 HTTPS 订阅。导入后，点击上方「启动内核」。",
-                        "Choose a Clash or Mihomo file with inline nodes, or add an HTTPS subscription. Then click Start Core."))
+                      t("选择含内联节点的 Clash / Mihomo 文件，或添加 HTTP 或 HTTPS 订阅。导入后，点击上方「启动内核」。",
+                        "Choose a Clash or Mihomo file with inline nodes, or add an HTTP or HTTPS subscription. Then click Start Core."))
             } else {
                 List(model.library.entries) { entry in
                     HStack(spacing: 12) {
@@ -252,7 +252,8 @@ struct ProxyDashboard: View {
 
     private func profileType(_ entry: ProxyEntry) -> String {
         if entry.vergeSnapshot == true { return t("本地副本 · 不自动更新", "Local copy · No automatic updates") }
-        return entry.address == nil ? t("本地文件", "Local file") : t("订阅", "Subscription")
+        guard let scheme = entry.address?.scheme else { return t("本地文件", "Local file") }
+        return scheme.uppercased() + t(" 订阅", " subscription")
     }
 
     private func importProfile() {
@@ -269,12 +270,12 @@ struct ProxyDashboard: View {
             Text(t("添加订阅", "Add Subscription")).font(.headline)
             TextField(t("名称（可选）", "Name (optional)"), text: $name)
             HStack {
-                SecureField("https://…", text: $address)
+                SecureField(t("HTTP 或 HTTPS 订阅地址", "HTTP or HTTPS subscription URL"), text: $address)
                 Button(t("粘贴", "Paste")) { address = NSPasteboard.general.string(forType: .string) ?? "" }
             }
             if cleartext {
-                Text(t("HTTP 会明文传输订阅凭据。请使用 HTTPS 链接，或取消后从 Clash Verge 或 YAML 导入本地副本。",
-                       "HTTP exposes subscription credentials. Use HTTPS or cancel and import a local copy from Clash Verge or YAML."))
+                Text(t("HTTP 会明文传输订阅凭据，请仅在可信网络中使用。",
+                       "HTTP sends subscription credentials in clear text. Use only on a trusted network."))
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(t("使用包含内联节点的 Clash YAML 订阅直链。链接将保存在本机，以便更新。", "Use a direct Clash YAML URL with inline nodes. It will be saved on this Mac for updates."))
@@ -286,7 +287,7 @@ struct ProxyDashboard: View {
                 Button(t("导入并使用", "Import and Use")) {
                     model.subscribe(address, name: name)
                     address = ""; name = ""; showSubscribe = false
-                }.keyboardShortcut(.defaultAction).disabled(address.isEmpty || cleartext)
+                }.keyboardShortcut(.defaultAction).disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.textFieldStyle(.roundedBorder).padding(22).frame(width: 440)
     }
