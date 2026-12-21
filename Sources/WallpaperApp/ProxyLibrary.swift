@@ -11,6 +11,7 @@ struct ProxyEntry: Identifiable, Codable, Sendable {
     let name: String
     var source: Data
     var address: URL?
+    var vergeSnapshot: Bool?
     var updated = Date()
     var rules: [String] = []
 

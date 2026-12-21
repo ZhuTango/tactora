@@ -94,8 +94,8 @@ struct ProxyDashboard: View {
             Button(t("取消", "Cancel"), role: .cancel) {}
             Button(t("导入并使用", "Import and Use")) { model.importVerge() }
         } message: {
-            Text(t("方寸会在本机保存当前配置和可用的 HTTPS 订阅地址，忽略脚本和覆盖设置。不会修改 Clash Verge。若内核已启动，将切换至新配置。",
-                   "Tactora saves a local copy of the active profile and its valid HTTPS subscription URL, excluding scripts and overrides. Clash Verge stays unchanged. A running core switches to the new profile."))
+            Text(t("方寸会保存当前配置和有效的 HTTPS 订阅地址。HTTP 订阅仅导入已下载的本地副本，不能自动更新。不会修改 Clash Verge 或导入脚本与覆写。内核运行时立即切换。",
+                   "Tactora saves the active profile and valid HTTPS subscription URL. HTTP subscriptions import as local copies without automatic updates. Scripts and overrides are skipped. Clash Verge stays unchanged. A running core switches immediately."))
         }
         .alert(t("删除此配置？", "Delete this profile?"), isPresented: Binding(get: { deleting != nil },
                set: { if !$0 { deleting = nil } }), presenting: deleting) { entry in
@@ -231,7 +231,7 @@ struct ProxyDashboard: View {
                         Image(systemName: entry.address == nil ? "doc" : "link").foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(entry.name).lineLimit(1)
-                            Text((entry.address == nil ? t("本地文件", "Local file") : t("订阅", "Subscription")) +
+                            Text(profileType(entry) +
                                  " · " + entry.updated.formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -250,6 +250,11 @@ struct ProxyDashboard: View {
         }
     }
 
+    private func profileType(_ entry: ProxyEntry) -> String {
+        if entry.vergeSnapshot == true { return t("本地副本 · 不自动更新", "Local copy · No automatic updates") }
+        return entry.address == nil ? t("本地文件", "Local file") : t("订阅", "Subscription")
+    }
+
     private func importProfile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.yaml, .json]
@@ -259,22 +264,29 @@ struct ProxyDashboard: View {
     }
 
     private var subscriptionSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let cleartext = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("http://")
+        return VStack(alignment: .leading, spacing: 14) {
             Text(t("添加订阅", "Add Subscription")).font(.headline)
             TextField(t("名称（可选）", "Name (optional)"), text: $name)
             HStack {
                 SecureField("https://…", text: $address)
                 Button(t("粘贴", "Paste")) { address = NSPasteboard.general.string(forType: .string) ?? "" }
             }
-            Text(t("使用包含内联节点的 Clash YAML 订阅直链。链接将保存在本机，以便更新。", "Use a direct Clash YAML URL with inline nodes. It will be saved on this Mac for updates."))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if cleartext {
+                Text(t("HTTP 会明文传输订阅凭据。请使用 HTTPS 链接，或取消后从 Clash Verge 或 YAML 导入本地副本。",
+                       "HTTP exposes subscription credentials. Use HTTPS or cancel and import a local copy from Clash Verge or YAML."))
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(t("使用包含内联节点的 Clash YAML 订阅直链。链接将保存在本机，以便更新。", "Use a direct Clash YAML URL with inline nodes. It will be saved on this Mac for updates."))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button(t("取消", "Cancel")) { address = ""; name = ""; showSubscribe = false }.keyboardShortcut(.cancelAction)
                 Button(t("导入并使用", "Import and Use")) {
                     model.subscribe(address, name: name)
                     address = ""; name = ""; showSubscribe = false
-                }.keyboardShortcut(.defaultAction).disabled(address.isEmpty)
+                }.keyboardShortcut(.defaultAction).disabled(address.isEmpty || cleartext)
             }
         }.textFieldStyle(.roundedBorder).padding(22).frame(width: 440)
     }

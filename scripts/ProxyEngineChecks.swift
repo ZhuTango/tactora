@@ -5,6 +5,48 @@ import Darwin
 struct ProxyEngineChecks {
     static let files = FileManager.default
 
+    static func vergeHTTP(binaries: URL, source: Data) async throws {
+        let verge = binaries.appendingPathComponent("模拟 Verge")
+        let profiles = verge.appendingPathComponent("profiles")
+        let directory = binaries.appendingPathComponent("离线迁移")
+        let library = directory.appendingPathComponent("profiles.plist")
+        let address = "http://example.invalid/private_value"
+        let index = """
+        current: demo
+        items:
+          - uid: demo
+            type: remote
+            name: '\(address)'
+            url: '\(address)'
+            file: demo.yaml
+        """
+        try files.createDirectory(at: profiles, withIntermediateDirectories: true)
+        try Data(index.utf8).write(to: verge.appendingPathComponent("profiles.yaml"))
+        try source.write(to: profiles.appendingPathComponent("demo.yaml"))
+        let engine = ProxyEngine(directory: directory, binaries: binaries, download: { _ in
+            fatalError("offline import must never download or refresh an HTTP subscription")
+        })
+        try await engine.load()
+        try await engine.importVerge(verge)
+        let entry = await engine.library.current!
+        check(entry.source == source && entry.address == nil && entry.vergeSnapshot == true,
+              "HTTP subscription must become a local copy")
+        let saved = try Data(contentsOf: library)
+        let stored = try ProxyLibrary.load(in: directory).current!
+        check(stored.address == nil && stored.vergeSnapshot == true && !stored.name.contains("private_value"),
+              "insecure address saved as metadata")
+        try await engine.start(onExit: {})
+        let snapshot = try await engine.state().api!.snapshot()
+        check(snapshot.groups.first { $0.name == "线路" }?.nodes.contains("测试节点") == true, "offline node missing")
+        try await engine.refresh(entry.id)
+        check(try Data(contentsOf: library) == saved, "offline refresh changed library")
+        for data in [saved, try Data(contentsOf: directory.appendingPathComponent("config.yaml"))] {
+            check(data.range(of: Data("private_value".utf8)) == nil, "HTTP token leaked to disk")
+        }
+        try await engine.stop()
+        print("PASS: synthetic Clash Verge HTTP subscription imported offline with no URL retention or refresh")
+    }
+
     actor Subscription {
         static let address = "https://test.invalid/sub?token=PRIVATE"
         var responses: [Data?]
@@ -246,5 +288,6 @@ struct ProxyEngineChecks {
         print("PASS: restart, persisted rules and node, controller secret rotation, core crash cleanup and deletion")
         try await subscriptions(binaries: binaries, first: Data(contentsOf: first),
                                 updated: Data(contentsOf: second), invalid: Data(contentsOf: invalid))
+        try await vergeHTTP(binaries: binaries, source: Data(contentsOf: first))
     }
 }

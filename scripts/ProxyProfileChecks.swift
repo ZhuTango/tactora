@@ -59,15 +59,19 @@ struct ProxyProfileChecks {
         try manifest()
         let remote = try ProxyProfile.vergeEntry(directory: root)
         precondition(remote.name == "示例" && remote.address?.absoluteString == link)
-        precondition(remote.source == sample && remote.rules.isEmpty)
+        precondition(remote.source == sample && remote.rules.isEmpty && remote.vergeSnapshot == nil)
         try manifest(type: "local", name: "null")
         let local = try ProxyProfile.vergeEntry(directory: root)
-        precondition(local.address == nil && local.name == "Clash Verge" && local.source == sample)
+        precondition(local.address == nil && local.name == "Clash Verge" && local.source == sample && local.vergeSnapshot == nil)
         try manifest(name: "'\(link)'")
         let hidden = try ProxyProfile.vergeEntry(directory: root)
         precondition(hidden.name == "Clash Verge")
-        try manifest(url: "http://example.invalid/private_value")
-        expectFailure()
+        for invalid in ["http://example.invalid/private_value", "", "null", "file:///private_value",
+                        "https://private_value@example.invalid/"] {
+            try manifest(url: invalid)
+            let snapshot = try ProxyProfile.vergeEntry(directory: root)
+            precondition(snapshot.address == nil && snapshot.source == sample && snapshot.vergeSnapshot == true)
+        }
         try manifest(type: "script")
         expectFailure()
         try manifest(extra: "  - {uid: active, type: local, file: demo.yaml}")
@@ -85,7 +89,7 @@ struct ProxyProfileChecks {
         try manager.moveItem(at: folder, to: moved)
         try manager.createSymbolicLink(at: folder, withDestinationURL: moved)
         expectFailure()
-        print("PASS: active Verge profile only, HTTPS, private errors, duplicate and unsafe paths rejected")
+        print("PASS: active Verge profile only, HTTPS or offline snapshot, private errors, duplicate and unsafe paths rejected")
     }
 
     static func main() async throws {
