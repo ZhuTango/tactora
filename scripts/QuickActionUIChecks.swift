@@ -1,6 +1,75 @@
 import AppKit
 import CoreImage
 @main struct Checks {
+ @MainActor static func checkInstalledApps(defaults: UserDefaults, files: FileSearchIndex) async throws {
+  precondition(!InstalledAppIndex.affectsInventory("/Applications/Example.app/Contents/Logs/"))
+  precondition(InstalledAppIndex.affectsInventory("/Applications/Tools/Mira.app/Contents/Resources/"))
+  let fm = FileManager.default
+  let temp = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+  let root = temp.appendingPathComponent("Applications")
+  defer { try? fm.removeItem(at: temp) }
+  func writeBundle(_ name: String, at url: URL, withIcon: Bool = true) throws {
+   let resources = url.appendingPathComponent("Contents/Resources")
+   try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+   let info = ["CFBundleName": name, "CFBundlePackageType": "APPL",
+               "CFBundleIdentifier": "test." + name, "CFBundleIconFile": "Test.icns"]
+   if withIcon { try Data().write(to: resources.appendingPathComponent("Test.icns")) }
+   try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+    .write(to: url.appendingPathComponent("Contents/Info.plist"))
+  }
+  let existing = root.appendingPathComponent("Phone Mirror.app")
+  let staged = temp.appendingPathComponent("Mira.app")
+  let installed = root.appendingPathComponent("Mira.app")
+  try writeBundle("Mirror", at: existing)
+  try writeBundle("Mira", at: staged)
+  let index = InstalledAppIndex(roots: [root.path])
+  let panel = QuickActionsWindow(defaults: defaults, appIndex: index)
+  panel.fileIndexProvider = { files }
+  defer { panel.close() }
+  func search() {
+   panel.present()
+   panel.search.stringValue = "mir"
+   panel.rebuild()
+  }
+  func expectApps(_ expected: [String]) async throws {
+   for _ in 0..<60 {
+    let paths = panel.results.compactMap { action -> String? in
+     if case .application(let path) = action.destination { return URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+     return nil
+    }
+    if paths == expected { return }
+    try await Task.sleep(nanoseconds: 50_000_000)
+   }
+   throw NSError(domain: "QuickActions", code: 1, userInfo: [
+    NSLocalizedDescriptionKey: "Expected app paths \(expected) for mir, got \(panel.results.map(\.title))"
+   ])
+  }
+  search()
+  try await expectApps([existing.path])
+  try fm.moveItem(at: staged, to: installed)
+  try await expectApps([installed.path, existing.path])
+  precondition(panel.table.selectedRow == 0, "Return should open the new prefix match")
+  try fm.moveItem(at: installed, to: staged)
+  try await expectApps([existing.path])
+  panel.dismiss(restoreFocus: false)
+  try fm.moveItem(at: staged, to: installed)
+  for _ in 0..<60 where index.apps.count != 2 { try await Task.sleep(nanoseconds: 50_000_000) }
+  precondition(index.apps.count == 2, "App search must stay up to date between panel sessions")
+  search()
+  precondition(panel.results.first?.title == "Mira")
+  try fm.removeItem(at: installed)
+  try await expectApps([existing.path])
+  let nested = root.appendingPathComponent("Utilities/Mira.app")
+  try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+  try await Task.sleep(nanoseconds: 500_000_000)
+  try writeBundle("Mira", at: nested, withIcon: false)
+  try await Task.sleep(nanoseconds: 500_000_000)
+  try await expectApps([existing.path])
+  try Data().write(to: nested.appendingPathComponent("Contents/Resources/Test.icns"))
+  try await expectApps([nested.path, existing.path])
+  print("PASS: warm app search updates after install, removal and delayed nested bundle copy")
+ }
+
  @MainActor static func main() async throws {
   _ = NSApplication.shared
   let suite = "quick-actions.ui." + UUID().uuidString
@@ -13,6 +82,7 @@ import CoreImage
   let rates = CurrencyRates(defaults: defaults, fetch: { currencyData })
   let emptyIndex = FileSearchIndex(defaults: defaults, cacheURL: FileManager.default.temporaryDirectory.appendingPathComponent(suite + ".json"), roots: [], watch: false)
   defer { try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent(suite + ".json")) }
+  try await checkInstalledApps(defaults: defaults, files: emptyIndex)
   let panel = QuickActionsWindow(defaults:defaults, currencyRates: rates)
   panel.fileIndexProvider = { emptyIndex }
   panel.commandProvider = { [QuickAction(id:"maximize",title:"最大化",keywords:"maximize",destination:.command("maximize"))] }

@@ -139,13 +139,11 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
     private var currencyResult: Result<CurrencyRates.Quote, Error>?
     private var commands: [QuickAction] = []
     private var appActions: [QuickAction] = []
-    private var appInventory: [SwitcherApp] = []
+    private let appIndex: InstalledAppIndex
     private(set) var results: [QuickAction] = []
     private var monitors: [Any] = []
     private var generation = 0
     private var executing = false
-    private var scan: Task<Void, Never>?
-    private var lastScan = Date.distantPast
     private(set) var context: QuickActionContext?
     var commandProvider: (() -> [QuickAction])?
     var onExecute: ((QuickAction, QuickActionContext, @escaping (Result<Void, Error>) -> Void) -> Void)?
@@ -153,7 +151,9 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
     var configuredApps: (() -> [SwitcherApp])?
     var appAlias: ((SwitcherApp) -> String?)?
 
-    init(defaults: UserDefaults = .standard, currencyRates: CurrencyRates? = nil) {
+    init(defaults: UserDefaults = .standard, currencyRates: CurrencyRates? = nil,
+         appIndex: InstalledAppIndex? = nil) {
+        self.appIndex = appIndex ?? InstalledAppIndex()
         self.currencyRates = currencyRates ?? CurrencyRates(defaults: defaults)
         history = QuickActionHistory(defaults: defaults)
         let panel = QuickActionsPanel(contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 114), styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -168,6 +168,13 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
         super.init(window: panel)
+        self.appIndex.onChange = { [weak self] in
+            guard let self, self.window?.isVisible == true else { return }
+            self.rebuildAppActions()
+            guard !self.isComposing, !self.executing,
+                  !self.search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") else { return }
+            self.rebuild(preservingSelection: true, updateFirstMatch: true)
+        }
         pasteEditor.isFieldEditor = true
         pasteEditor.isRichText = false
         pasteEditor.onPaste = { [weak self] field, original in
@@ -291,7 +298,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(search)
         installMonitors()
-        refreshApps()
+        if ToolFeature.apps.isEnabled() { appIndex.refreshIfNeeded() }
     }
     func dismiss(restoreFocus: Bool) {
         let previous = context
@@ -313,7 +320,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
             else if let app = previous?.application, !app.isTerminated { app.activate(options: []) }
         }
     }
-    override func close() { dismiss(restoreFocus: false); scan?.cancel() }
+    override func close() { dismiss(restoreFocus: false) }
     func windowDidResignKey(_ notification: Notification) {
         if window?.isVisible == true, !executing, window?.attachedSheet == nil, previewPanel?.isVisible != true { dismiss(restoreFocus: false) }
     }
@@ -363,10 +370,12 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         pasted = nil
         rebuild()
     }
-    func rebuild(preservingSelection: Bool = false) {
+    func rebuild(preservingSelection: Bool = false, updateFirstMatch: Bool = false) {
         scopeButton.isHidden = true
         let previousFileResults = preservingSelection ? results.filter { if case .file = $0.destination { return true }; return false } : []
-        let selectedID = preservingSelection && results.indices.contains(table.selectedRow) ? results[table.selectedRow].id : nil
+        // Keep the file results while updating the default match, without moving a user's selection.
+        let followFirst = updateFirstMatch && table.selectedRow == 0 && previewPanel?.isVisible != true
+        let selectedID = preservingSelection && !followFirst && results.indices.contains(table.selectedRow) ? results[table.selectedRow].id : nil
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty { showsSuggestions = false }
         guard query.utf8.count <= TextProcessor.maximumBytes else {
@@ -830,6 +839,7 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         return "\(alias)（\(app.displayName)）"
     }
     private func rebuildAppActions() {
+        let appInventory = appIndex.apps
         let discovered = Dictionary(appInventory.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let configured = (configuredApps?() ?? []).compactMap { app in
             discovered[app.id] ?? (FileManager.default.fileExists(atPath: app.path) ? app : nil)
@@ -837,18 +847,6 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
         var seen = Set<String>()
         appActions = (configured + appInventory).filter { seen.insert($0.id).inserted }.map { app in
             QuickAction(id: "app." + app.id, title: Self.appTitle(app, alias: appAlias?(app)), detail: AppLanguage.english ? "Open application" : "打开应用", keywords: ([app.name] + app.searchNames).joined(separator: " "), symbol: "app", destination: .application(app.path))
-        }
-    }
-    private func refreshApps() {
-        guard scan == nil, Date().timeIntervalSince(lastScan) > 60 else { return }
-        scan = Task { [weak self] in
-            let apps = await Task.detached(priority: .utility) { AppSwitcher.discover() }.value
-            guard let self, !Task.isCancelled else { return }
-            self.appInventory = apps
-            self.rebuildAppActions()
-            self.lastScan = Date()
-            self.scan = nil
-            if self.window?.isVisible == true, !self.isComposing, !self.executing { self.rebuild(preservingSelection: true) }
         }
     }
 }

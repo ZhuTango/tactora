@@ -87,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let textShortcut = TextToolsShortcut()
     private let monitorShortcut = QuickActionsShortcut(purpose: .activity)
     private let quickShortcut = QuickActionsShortcut()
+    private let installedApps = InstalledAppIndex()
     private var quickWindow: QuickActionsWindow?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var selections: [String: Task<Void, Never>] = [:]
@@ -150,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appSwitcher = AppSwitcher(start: ToolFeature.apps.isEnabled())
         appSwitcher.conflicts = { [weak self] in self?.monitorShortcut.contains($0) == true || self?.quickShortcut.contains($0) == true || self?.screenshots.contains($0) == true }
         appSwitcher.setFeatureEnabled(ToolFeature.apps.isEnabled())
+        if ToolFeature.apps.isEnabled() { installedApps.refreshIfNeeded() }
         ocr = OCRManager(store: clipboard)
         ocr.conflicts = { [weak self] value in
             let clipboard = ClipboardShortcut.saved()
@@ -822,7 +824,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showQuickActions() {
         if quickWindow == nil {
-            let panel = QuickActionsWindow()
+            let panel = QuickActionsWindow(appIndex: installedApps)
             panel.commandProvider = { [weak self] in self?.quickActions() ?? [] }
             panel.appAlias = { [weak self] app in self?.appSwitcher.bindings[app.id]?.alias }
             panel.configuredApps = { [weak self] in self?.appSwitcher.configuredApps ?? [] }
@@ -1044,6 +1046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             else { clipboardShortcut.unregister(); shortcutRegistered = false }
         case .apps:
             appSwitcher.setFeatureEnabled(enabled)
+            if enabled { installedApps.refreshIfNeeded() } else { installedApps.stop() }
         case .text:
             textShortcut.refreshEnabled()
             if !enabled { textWindow?.close(); textWindow = nil }

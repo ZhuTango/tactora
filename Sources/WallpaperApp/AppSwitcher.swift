@@ -2,7 +2,7 @@ import AppKit
 import Carbon
 import UniformTypeIdentifiers
 
-struct SwitcherApp: Identifiable, Sendable {
+struct SwitcherApp: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
     let path: String
@@ -167,21 +167,28 @@ final class AppSwitcher: NSObject {
     // Check declared application resources rather than loading hundreds of icon bitmaps.
     // Manual additions intentionally bypass this automatic-inventory filter.
     nonisolated static func hasApplicationIcon(_ bundle: Bundle) -> Bool {
+        func resourceExists(_ filename: String) -> Bool {
+            if bundle.url(forResource: filename, withExtension: nil) != nil { return true }
+            // A bundle lookup can cache a miss while Finder is still copying resources.
+            guard !filename.contains("/"), let directory = bundle.resourceURL else { return false }
+            return FileManager.default.fileExists(atPath: directory.appendingPathComponent(filename).path)
+        }
         let primary = (bundle.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any])?["CFBundlePrimaryIcon"] as? [String: Any] ?? [:]
         let files = [bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String].compactMap { $0 }
             + (bundle.object(forInfoDictionaryKey: "CFBundleIconFiles") as? [String] ?? [])
             + (primary["CFBundleIconFiles"] as? [String] ?? [])
         for name in files where !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if bundle.url(forResource: name, withExtension: nil) != nil
-                || bundle.url(forResource: name, withExtension: "icns") != nil { return true }
+            if resourceExists(name) || resourceExists(name + ".icns") { return true }
         }
         let names = [bundle.object(forInfoDictionaryKey: "CFBundleIconName") as? String, primary["CFBundleIconName"] as? String].compactMap { $0 }
         return names.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            && bundle.url(forResource: "Assets", withExtension: "car") != nil
+            && resourceExists("Assets.car")
     }
-    nonisolated static func discover() -> [SwitcherApp] {
-        let roots = ["/Applications", NSHomeDirectory() + "/Applications", "/System/Applications", "/System/Library/CoreServices",
-                     "/System/Cryptexes/App/System/Applications"]
+    nonisolated static let applicationRoots = [
+        "/Applications", NSHomeDirectory() + "/Applications", "/System/Applications",
+        "/System/Library/CoreServices", "/System/Cryptexes/App/System/Applications"
+    ]
+    nonisolated static func discover(in roots: [String] = applicationRoots) -> [SwitcherApp] {
         var found: [String: SwitcherApp] = [:]
         for root in roots {
             guard let enumerator = FileManager.default.enumerator(at: URL(fileURLWithPath: root).resolvingSymlinksInPath(),
@@ -189,8 +196,10 @@ final class AppSwitcher: NSObject {
             for case let url as URL in enumerator {
                 guard url.pathExtension.lowercased() == "app" else { continue }
                 enumerator.skipDescendants()
-                guard let bundle = Bundle(url: url) else { continue }
-                let package = bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String
+                // Do not create a cached Bundle for an incomplete installation.
+                guard let info = CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any],
+                      let package = info["CFBundlePackageType"] as? String,
+                      let bundle = Bundle(url: url) else { continue }
                 // These user-facing system apps use nonstandard package types.
                 let systemPackages = ["com.apple.finder": "FNDR", "com.apple.Passwords": "XPC!"]
                 let specialPackage = bundle.bundleIdentifier.flatMap { systemPackages[$0] }
