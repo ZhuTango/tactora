@@ -127,6 +127,10 @@ struct MonitorQuickPanel: View {
                 Button(action:model.settings) { Image(systemName:"gearshape").frame(width:24,height:24) }
                     .buttonStyle(.plain).help(t("监控设置","Monitor settings")).accessibilityLabel(t("监控设置","Monitor settings"))
             }
+            WatchStatusButton(store: model.watch, en: english) {
+                model.reviewMode = .tasks
+                model.openTab(.review)
+            }
             if let first = model.findings.first {
                 Button { model.openTab(.overview) } label: {
                     HStack {
@@ -330,8 +334,8 @@ struct MonitorSettings: View {
             if section == 3 { cards }
             if section == 1 { rules }
             if section == 2 {
-                Toggle(t("读取本机 Codex 会话状态和额度","Read local Codex activity and limits"),isOn:$model.preferences.codex)
-                Text(t("仅在 AI 页面读取近期本机日志的事件元数据。不会上传内容或保存对话，额度以最近一次有效记录为准。","Reads recent local event metadata only in the AI tab. No conversations saved or uploaded. Limits reflect the latest available record."))
+                Toggle(t("读取本机 Codex 活动、交接与用量","Read local Codex activity, handoff and usage"),isOn:$model.preferences.codex)
+                Text(t("仅在 AI 页面读取近期日志片段，解析会话、项目目录、用量、工具结果与重试。仅在内存中匹配，不上传或保存对话。额度以最近一次有效记录为准。","The AI tab reads recent local log slices for turns, folders, usage, tool results and retries. In-memory matching only. No chats saved or uploaded. Limits reflect the latest available record."))
                 Divider()
                 Text(t("历史记录可在「趋势」页关闭并清空。保存 24 小时应用摘要和最多 30 天匿名整机小时数据。启用菜单栏数值或提醒横幅会在关窗后继续采样。","Turn off and clear history in Trends. App summaries last 24h, system-only hourly totals up to 30 days. Menu metrics and banners require background sampling."))
             }

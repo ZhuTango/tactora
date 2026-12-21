@@ -38,15 +38,7 @@ struct ListeningPort: Hashable {
     }
 
     static func read() -> [Self]? {
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        process.arguments = ["-nP", "-a", "-u", String(getuid()), "-iTCP", "-sTCP:LISTEN", "-Fpn"]
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
+        guard let output = HardwareProbe.run("/usr/sbin/lsof", ["-nP", "-a", "-u", String(getuid()), "-iTCP", "-sTCP:LISTEN", "-Fpn"]) else { return nil }
         return parse(String(decoding: output, as: UTF8.self))
     }
 }
@@ -59,6 +51,11 @@ struct ActivitySample {
     var free: Int64?
     var capacity: Int64?
     var pressure: Int32 = 0
+    var swapPages: UInt64?
+    var processNames = [Int32: String]()
+    var listenerDirectories = [Int32: String]()
+    var listenerApps = [Int32: Int32]()
+    var births = [Int32: UInt64]()
     var groups = [ActivityGroup]()
     var hardware = ActivityHardware()
     var thermal = ActivityThermals()
@@ -89,7 +86,7 @@ actor ActivitySampler {
         let interval = now - (timestamp ?? now)
         timestamp = now
         result.cpu = cpuLoad()
-        result.memory = usedMemory()
+        result.memory = usedMemory(swapPages: &result.swapPages)
         var size = MemoryLayout<Int32>.size
         sysctlbyname("kern.memorystatus_vm_pressure_level", &result.pressure, &size, nil, 0)
         let disk = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeTotalCapacityKey])
@@ -118,16 +115,39 @@ actor ActivitySampler {
         if includePorts || development { result.ports = ListeningPort.read() }
         var entries = [Int32: DevelopmentTask.Entry]()
         result.groups = applications(interval, development: development, entries: &entries)
+        result.births = previous.mapValues(\.ri_proc_start_abstime)
         if development { result.developmentChecked = true; result.tasks = DevelopmentTask.collect(entries, ports: result.ports ?? []) }
+        if development { result.processNames = entries.mapValues(\.tool) }
+        if development, let ports = result.ports {
+            let appPIDs = Set(result.groups.filter { $0.id.hasSuffix(".app") }.flatMap(\.pids))
+            let owners = Dictionary(result.tasks.flatMap { task in task.pids.map { ($0, task) } }, uniquingKeysWith: { first, _ in first })
+            for port in ports {
+                if let owner = owners[port.pid] {
+                    if owner.agent {
+                        let matches = owner.folders.filter { $0.value.ports.contains(port.port) }
+                        if matches.count == 1 { result.listenerDirectories[port.pid] = matches.first?.key }
+                    } else { result.listenerDirectories[port.pid] = owner.directory }
+                }
+                guard includePorts else { continue }
+                var candidate = port.pid
+                var visited = Set<Int32>()
+                while let node = entries[candidate], visited.insert(candidate).inserted {
+                    if appPIDs.contains(candidate) { result.listenerApps[port.pid] = candidate }
+                    candidate = node.parent
+                }
+            }
+        }
         result.hardware = hardware.read(groups: result.groups, compressed: compressed, ai: ai, networkEnabled: networkEnabled)
         return result
     }
 
     private func cpuLoad() -> Double? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / 4)
         let status = withUnsafeMutablePointer(to: &info) {
-            host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, UnsafeMutableRawPointer($0).assumingMemoryBound(to: integer_t.self), &count)
+            host_statistics(host, HOST_CPU_LOAD_INFO, UnsafeMutableRawPointer($0).assumingMemoryBound(to: integer_t.self), &count)
         }
         guard status == KERN_SUCCESS else { return nil }
         let t = info.cpu_ticks
@@ -138,13 +158,17 @@ actor ActivitySampler {
         return min(1, Double(busy - ticks.busy) / Double(total - ticks.total))
     }
 
-    private func usedMemory() -> Double? {
+    private func usedMemory(swapPages: inout UInt64?) -> Double? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var vm = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: vm) / 4)
         let status = withUnsafeMutablePointer(to: &vm) {
-            host_statistics64(mach_host_self(), HOST_VM_INFO64, UnsafeMutableRawPointer($0).assumingMemoryBound(to: integer_t.self), &count)
+            host_statistics64(host, HOST_VM_INFO64, UnsafeMutableRawPointer($0).assumingMemoryBound(to: integer_t.self), &count)
         }
         guard status == KERN_SUCCESS else { return nil }
+        let total = vm.swapins.addingReportingOverflow(vm.swapouts)
+        if !total.overflow { swapPages = total.partialValue }
         compressed = UInt64(vm.compressor_page_count) * UInt64(vm_kernel_page_size)
         let pages = Double(vm.internal_page_count) - Double(vm.purgeable_count) + Double(vm.wire_count) + Double(vm.compressor_page_count)
         return max(0, min(1, pages * Double(vm_kernel_page_size) / Double(ProcessInfo.processInfo.physicalMemory)))
@@ -230,5 +254,23 @@ actor ActivitySampler {
         }
         previous = current
         return Array(groups.values)
+    }
+}
+
+extension ActivitySample {
+    var repeatedServices: [String] {
+        struct Service: Hashable { var path: String; var name: String }
+        var listeners: [Service: [Int32: Set<Int>]] = [:]
+        for port in ports ?? [] {
+            guard let path = listenerDirectories[port.pid], let name = processNames[port.pid], port.port > 0 else { continue }
+            listeners[Service(path: path, name: name), default: [:]][port.pid, default: []].insert(port.port)
+        }
+        let descriptions = listeners.compactMap { service, byPID -> String? in
+            let numbers = Set(byPID.values.joined())
+            guard byPID.count > 1, numbers.count > 1 else { return nil }
+            return (service.path as NSString).lastPathComponent + " · " + service.name + " · " +
+                numbers.sorted().prefix(6).map { ":" + String($0) }.joined(separator: " ")
+        }
+        return Array(Set(descriptions).sorted().prefix(4))
     }
 }

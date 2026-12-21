@@ -409,6 +409,12 @@ final class QuickActionsWindow: NSWindowController, NSTableViewDataSource, NSTab
             results.append(QuickAction(id: "content.mathHint", title: english ? "Calculate" : "计算", detail: amount + " × 2", symbol: "plus.forwardslash.minus", destination: .command("mathHint")))
             results.append(QuickAction(id: "content.unitHint", title: english ? "Convert units" : "单位换算", detail: amount + " cm → m", symbol: "ruler", destination: .command("unitHint")))
         }
+        if let port = QuickAction.portNumber(query) {
+            let item = QuickAction(id: "content.port", title: english ? "Find TCP port \(port)" : "查找监听端口 \(port)",
+                                   detail: english ? "System Monitor · owning process and project" : "系统监控 · 进程和项目",
+                                   symbol: "network", destination: .command("activity.port.\(port)"))
+            if query.first?.isNumber == true { results.append(item) } else { results.insert(item, at: 0) }
+        }
         let date = QuickInputActions.date(query)
         let url = QuickInputActions.webURL(query)
         let unit = QuickInputActions.unitResult(query)

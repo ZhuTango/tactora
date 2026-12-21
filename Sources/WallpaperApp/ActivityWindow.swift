@@ -1,10 +1,10 @@
 import SwiftUI
 
 enum ActivityTab: Int, CaseIterable {
-    case overview, apps, disk, development, ports, hardware, history
+    case overview, apps, disk, development, ports, hardware, history, review
     func title(_ english: Bool) -> String {
-        let labels = english ? ["Overview", "Apps", "Disk", "AI", "Network", "Devices", "Trends"] :
-            ["总览", "应用", "磁盘", "AI 与项目", "网络", "设备", "趋势"]
+        let labels = english ? ["Overview", "Apps", "Disk", "AI", "Network", "Devices", "Trends", "Review"] :
+            ["总览", "应用", "磁盘", "AI 与项目", "网络", "设备", "趋势", "分析"]
         return labels[rawValue]
     }
 }
@@ -28,6 +28,8 @@ enum ActivityTab: Int, CaseIterable {
 
     func configurePanel(shortcut: @escaping () -> String?) {
         model.shortcut = shortcut
+        model.watch.showPort = { [weak self] in self?.findPort($0) }
+        model.watch.onChange = { [weak self] in self?.updateStatus() }
         model.openTab = { [weak self] tab in self?.open(tab) }
         model.navigate = { [weak self] tile in
             guard let self else { return }
@@ -63,6 +65,27 @@ enum ActivityTab: Int, CaseIterable {
         present()
     }
 
+    func showReview(_ mode: ReviewMode) {
+        if mode == .incident, model.recording { model.review.mark(Date()) }
+        model.reviewMode = mode
+        open(.review)
+    }
+
+    func showProjects(_ page: Int) {
+        model.projectPage = page
+        open(.development)
+    }
+
+    func findPort(_ port: Int) {
+        model.networkMode = 1
+        open(.ports, query: ":" + String(port))
+    }
+
+    func stopWatching() { model.watch.stopAll() }
+    func releaseTaskAssertions() {
+        for item in model.watch.active where item.awakeUntil != nil { model.watch.setAwake(item.id, enabled: false) }
+    }
+
     private func updateStatus() {
         let prefs = model.preferences
         let button = statusButton
@@ -78,6 +101,7 @@ enum ActivityTab: Int, CaseIterable {
         let label = ([title] + values).joined(separator:" · ")
         let hint = en ? "Click for overview · Right-click for quick panel" : "点击打开总览 · 右键打开快捷面板"
         button.toolTip = prefs.bar.contains(.cpu) ? label + "\n" + hint : label
+        if model.watch.activeCount > 0 { button.toolTip += "\n" + model.watch.statusText }
         if values.isEmpty {
             button.image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription:title)
             button.segmentWidth = 28
@@ -178,24 +202,28 @@ enum ActivityTab: Int, CaseIterable {
         let liveBar = model.preferences.showMenu && !model.preferences.bar.isEmpty
         let active = visible || liveBar || model.preferences.banners
         let recording = model.recording
-        if clear { model.records = []; model.older = []; evaluator = MonitorEvaluator() }
+        if clear { model.review = ActivityReview(); model.records = []; model.older = []; evaluator = MonitorEvaluator() }
         task = Task { [sampler, archive, model, fanReading] in
             if clear {
                 let ok = await archive.clear()
                 model.saveFailed = !ok
                 await sampler.reset()
             }
+            guard !Task.isCancelled else { return }
             guard active || recording else {
                 await sampler.reset()
                 return
             }
             while !Task.isCancelled {
                 let now = Date()
-                let scan = quick || model.tab == .development || (liveBar && model.preferences.bar.contains(.agents))
+                let inProjects = window != nil && model.tab == .development
+                let portList = window != nil && model.tab == .ports && model.networkMode == 1
+                let needsProjects = window != nil && model.tab == .review && model.reviewMode == .question
+                let scan = quick || inProjects || portList || needsProjects || (liveBar && model.preferences.bar.contains(.agents))
                     || now.timeIntervalSince(lastProjectScan) >= 60
                 if scan { lastProjectScan = now }
-                let sample = await sampler.sample(includePorts: visible && model.tab == .ports && model.networkMode == 1,
-                    development:scan, fan:fanReading(), ai:model.preferences.codex && model.tab == .development && visible,
+                let sample = await sampler.sample(includePorts: portList,
+                    development:scan, fan:fanReading(), ai:model.preferences.codex && inProjects && model.projectPage != 2,
                     networkEnabled:recording || (visible && model.tab == .ports))
                 guard !Task.isCancelled else { return }
                 if recording {
@@ -207,11 +235,11 @@ enum ActivityTab: Int, CaseIterable {
                     model.records = result.0
                     model.saveFailed = result.1
                 }
-                model.receive(sample)
+                model.receive(sample, now: now)
                 model.findings = evaluator.evaluate(sample,records:model.records,prefs:model.preferences,now:now)
                 updateStatus()
                 if let finding = evaluator.nextBanner(model.findings,prefs:model.preferences,now:now) { showBanner(finding) }
-                try? await Task.sleep(for: .seconds(visible ? 2 : (liveBar ? 5 : 60)))
+                try? await Task.sleep(for: .seconds(visible || model.review.watching ? 2 : (liveBar ? 5 : 60)))
             }
         }
     }
@@ -235,7 +263,9 @@ enum ActivityTab: Int, CaseIterable {
     }
 
     func windowWillClose(_ notification: Notification) {
+        window?.contentView = nil
         window = nil
+        model.showSettings = false
         model.query = ""
         model.tab = .overview
         restart()
@@ -243,6 +273,10 @@ enum ActivityTab: Int, CaseIterable {
 }
 
 @MainActor final class ActivityModel: ObservableObject {
+    let watch = ActivityWatchStore()
+    @Published var review = ActivityReview()
+    @Published var reviewMode: ReviewMode = .incident
+    @Published var projectPage = 0 { didSet { if projectPage == 2 { clearCodex() } } }
     @Published var query = ""
     @Published var requestedSort = 0
     @Published var networkMode = 0
@@ -253,6 +287,7 @@ enum ActivityTab: Int, CaseIterable {
     @Published var preferences = MonitorPreferences.load() {
         didSet {
             UserDefaults.standard.set(try? JSONEncoder().encode(preferences),forKey:MonitorPreferences.key)
+            if !preferences.codex { clearCodex() }
             preferenceChange(oldValue)
         }
     }
@@ -264,7 +299,12 @@ enum ActivityTab: Int, CaseIterable {
     var settings: () -> Void = {}
     private(set) var sampledAt: Date?
     @Published var history = [ActivitySample]()
-    @Published var tab = ActivityTab.overview
+    @Published var tab = ActivityTab.overview {
+        didSet { if tab != .development { clearCodex() } }
+    }
+    private func clearCodex() {
+        if let last = history.indices.last, !history[last].hardware.codex.isEmpty { history[last].hardware.codex = [] }
+    }
     @Published var records = [ActivityRecord]()
     @Published var saveFailed = false
     @Published var recording = true
@@ -273,11 +313,18 @@ enum ActivityTab: Int, CaseIterable {
     var showAwake: () -> Void = {}
     var latest: ActivitySample { history.last ?? ActivitySample() }
 
-    func receive(_ sample: ActivitySample) {
-        sampledAt = Date()
+    func receive(_ input: ActivitySample, now: Date = Date()) {
+        var sample = input
+        if tab != .development || !preferences.codex || projectPage == 2 { sample.hardware.codex = [] }
+        sampledAt = now
+        if recording { review.receive(sample, now: now) }
         var next = history
         if !next.isEmpty {
             next[next.count - 1].groups = []
+            next[next.count - 1].births = [:]
+            next[next.count - 1].processNames = [:]
+            next[next.count - 1].listenerApps = [:]
+            next[next.count - 1].listenerDirectories = [:]
             next[next.count - 1].ports = nil
             next[next.count - 1].tasks = []
             next[next.count - 1].hardware.codex = []
@@ -414,6 +461,31 @@ struct ActivityDashboard: View {
         }
     }
 
+    private func watchButton(_ pids: [Int32], name: String) -> some View {
+        let choices = pids.sorted().compactMap { pid in current.births[pid].map { (pid, $0) } }
+        let title = t("跟踪进程", "Watch process")
+        return Menu {
+            if model.recording {
+                Button(t("观察效果 · 60 秒", "Before & after · 60 s")) {
+                    if !model.review.watching { model.review.observe(name, now: Date()) }
+                    model.reviewMode = .change
+                    model.tab = .review
+                }.disabled(model.review.watching)
+                Divider()
+            }
+            ForEach(choices, id: \.0) { pid, birth in
+                let tool = current.processNames[pid] ?? name
+                Button(title + " · " + tool + " · PID " + String(pid)) {
+                    model.watch.start(pid: pid, name: tool == name ? name : name + " · " + tool, expectedStart: birth)
+                    model.reviewMode = .tasks
+                    model.tab = .review
+                }
+            }
+        } label: { Image(systemName: "eye").font(.system(size: 15)) }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(title + t("或观察效果", " or compare")).accessibilityLabel(title + " " + name)
+    }
+
     private var apps: some View {
         let rows = groups
         let targets = ActivityQuitTarget.targets(rows)
@@ -432,7 +504,7 @@ struct ActivityDashboard: View {
                 column("CPU", 1)
                 column(t("内存", "Memory"), 0)
                 column(t("磁盘读写", "Disk I/O"), 2)
-                Text(t("操作", "Action")).frame(width: 48)
+                Text(t("操作", "Action")).frame(width: 82)
             }.padding(10).padding(.trailing, NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0)
                 .font(.callout).foregroundColor(.secondary)
             Divider()
@@ -448,6 +520,7 @@ struct ActivityDashboard: View {
                             Text(model.history.count < 2 ? "—" : String(format: "%.1f%%", group.cpu)).frame(width: 112, alignment: .trailing)
                             Text(bytes(Double(group.memory))).frame(width: 112, alignment: .trailing)
                             Text(model.history.count < 2 ? "—" : bytes(group.io) + "/s").frame(width: 112, alignment: .trailing)
+                            watchButton(group.pids, name: group.name).frame(width: 26)
                             Color.clear.frame(width: 48, height: 44)
                                 .overlay { action(targets[group.id] ?? []).disabled(quitting != nil) }
                         }.padding(.horizontal, 10).frame(height: 44).help(group.id + "\nPID " + group.pids.map(String.init).joined(separator: ", "))
@@ -468,7 +541,10 @@ struct ActivityDashboard: View {
     }
     private var ports: some View {
         let names = Dictionary(uniqueKeysWithValues: current.groups.flatMap { group in group.pids.map { ($0, group.name) } })
-        let rows = (current.ports ?? []).filter { matches($0.address) || matches(String($0.pid)) || matches(names[$0.pid] ?? "") }
+        let rows = (current.ports ?? []).filter { row in
+            if query.hasPrefix(":"), let exact = Int(query.dropFirst()) { return row.port == exact }
+            return matches(row.address) || matches(String(row.pid)) || matches(names[row.pid] ?? "")
+        }
         return ScrollView {
             LazyVStack(spacing: 0) {
                 if current.ports == nil {
@@ -476,11 +552,28 @@ struct ActivityDashboard: View {
                 } else if rows.isEmpty { empty }
                 ForEach(rows, id: \.self) { row in
                     HStack {
-                        Text("TCP " + String(row.port)).foregroundColor(.accentColor).frame(width: 100, alignment: .leading)
-                        Text(names[row.pid] ?? "—")
+                        Button("TCP " + String(row.port)) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(String(row.port), forType: .string)
+                        }.buttonStyle(.link).frame(width: 86, alignment: .leading).help(t("复制端口","Copy port"))
+                        Text(names[row.pid] ?? "—").lineLimit(1)
+                        if let path = current.listenerDirectories[row.pid] {
+                            Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path) } label: {
+                                Label((path as NSString).lastPathComponent, systemImage: "folder").lineLimit(1)
+                            }.buttonStyle(.link).help(path)
+                        }
                         Spacer()
                         Text(row.address).foregroundColor(.secondary)
-                        Text("PID " + String(row.pid)).frame(width: 110, alignment: .trailing)
+                        Text("PID " + String(row.pid)).frame(width: 98, alignment: .trailing)
+                        watchButton([row.pid], name: names[row.pid] ?? "TCP " + String(row.port))
+                        if let app = current.listenerApps[row.pid], let birth = current.births[app] {
+                            Button {
+                                if WatchProcess.read(app)?.key.started == birth {
+                                    NSRunningApplication(processIdentifier: app)?.activate(options: [])
+                                }
+                            } label: { Image(systemName:"macwindow.on.rectangle") }
+                            .help(t("切到关联应用", "Activate owning app"))
+                        }
                     }.padding(10).textSelection(.enabled)
                     Divider()
                 }
@@ -532,6 +625,12 @@ struct ActivityDashboard: View {
                 HStack {
                     Text(t("系统诊断", "Diagnostics")).font(.headline)
                     Spacer()
+                    Button(t("刚才卡了", "Recent slowdown")) {
+                        if model.recording { model.review.mark(Date()) }
+                        model.reviewMode = .incident
+                        model.tab = .review
+                    }
+                    Button(t("本机问诊", "Ask about this Mac")) { model.reviewMode = .question; model.tab = .review }
                     Button(t("设置提醒", "Alert settings")) { model.settingsPage = 1; model.showSettings = true }.buttonStyle(.link)
                         .font(.caption).foregroundColor(.secondary)
                 }
@@ -604,6 +703,30 @@ struct ActivityDashboard: View {
         }.padding(16)
     }
 
+    private var projectTabs: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Picker("",selection: $model.projectPage) {
+                    Text(t("运行中", "Running")).tag(0)
+                    Text(t("交接与消耗", "Handoff & usage")).tag(1)
+                    Text(t("本地模型", "Local models")).tag(2)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer()
+                Button(t("任务报告", "Watched tasks")) { model.reviewMode = .tasks; model.tab = .review }
+            }.padding(.horizontal, 12).padding(.top, 10)
+            Divider()
+            switch model.projectPage {
+            case 1:
+                ScrollView {
+                    codexDetails
+                    ActivityHandoffView(en: english, enabled: model.preferences.codex, tasks: current.tasks, readings: current.hardware.codex)
+                }
+            case 2: ScrollView { ActivityBenchView(en: english).padding(12) }
+            default: projects
+            }
+        }
+    }
+
     private var projects: some View {
         let rows = current.tasks.filter { task in
             matches(task.name) || matches(task.directory ?? "") || task.folders.keys.contains(where: matches) || task.tools.contains(where: matches) ||
@@ -611,10 +734,19 @@ struct ActivityDashboard: View {
         }
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                codexDetails
                 Text(t("按工具进程和工作目录识别，包含子进程。一个 AI 进程可能承载多个会话。",
                        "Detected by executable and working folder, including children. One AI process may serve multiple sessions."))
                     .font(.caption).foregroundColor(.secondary).padding(12)
+                if model.query.isEmpty {
+                    if current.pressure > 1 && current.tasks.filter(\.agent).count > 1 {
+                        Label(t("多项 AI 进程正在运行，整机内存压力偏高。可核对各项目占用。", "Multiple AI processes are present while memory pressure is high. Check project usage."), systemImage: "memorychip")
+                            .foregroundStyle(.orange).padding(.horizontal, 12)
+                    }
+                    ForEach(current.repeatedServices, id: \.self) { service in
+                        Label(t("同目录有多个同名监听进程 · ", "Multiple listeners with the same name · ") + service, systemImage: "network")
+                            .font(.caption).lineLimit(2).foregroundStyle(.orange).padding(.horizontal, 12)
+                    }
+                }
                 if rows.isEmpty { empty }
                 ForEach(rows) { task in
                     VStack(alignment: .leading, spacing: 6) {
@@ -623,6 +755,7 @@ struct ActivityDashboard: View {
                             Text(task.agent ? "AI · PID " + String(task.id.dropFirst(6)) : task.tools.sorted().prefix(3).joined(separator: ", "))
                                 .foregroundColor(.secondary).lineLimit(1)
                             Spacer()
+                            watchButton(task.pids, name: task.name)
                             Text(String(task.pids.count) + t(" 个进程", " processes"))
                             Text(String(format: "CPU %.1f%%", task.cpu)).frame(width: 110, alignment: .trailing)
                             Text(bytes(Double(task.memory))).frame(width: 88, alignment: .trailing)
@@ -784,7 +917,7 @@ struct ActivityDashboard: View {
             Button(t("取消", "Cancel"), role: .cancel) {}
             Button(t("关闭并清空", "Turn off and delete"), role: .destructive) { model.changeRecording(false) }
         } message: {
-            Text(t("这会删除本机监控摘要和写入排行，。菜单栏数值和横幅仍需采样。", "Deletes local summaries. Menu metrics and banners still require sampling."))
+            Text(t("这会删除本机监控摘要和写入排行。菜单栏数值和横幅仍需采样。", "Deletes local summaries. Menu metrics and banners still require sampling."))
         }
     }
 
@@ -793,7 +926,7 @@ struct ActivityDashboard: View {
     private var searchPrompt: String? {
         switch model.tab {
         case .apps: return t("应用名称或 PID", "App or PID")
-        case .development: return t("项目、工具、端口或 PID", "Project or PID")
+        case .development: return model.projectPage == 0 ? t("项目、工具、端口或 PID", "Project or PID") : nil
         case .ports: return model.networkMode == 0 ? t("应用名称","App name") : t("端口、应用或 PID", "Port or PID")
         case .disk: return model.recording ? t("应用名称", "App name") : nil
         default: return nil
@@ -802,14 +935,21 @@ struct ActivityDashboard: View {
 
     private var navigation: some View {
         HStack(spacing: 0) {
-            Picker(t("监控页面", "Monitor view"), selection: Binding(get: { model.tab }, set: {
-                guard model.tab != $0 else { return }
-                searching = false
-                query = ""
-                model.tab = $0
-            })) {
-                ForEach(ActivityTab.allCases, id: \.self) { tab in Text(tab.title(english)).tag(tab) }
-            }.labelsHidden().pickerStyle(.segmented).fixedSize()
+            HStack(spacing: 2) {
+                ForEach(ActivityTab.allCases, id: \.self) { tab in
+                    Button {
+                        guard model.tab != tab else { return }
+                        searching = false
+                        query = ""
+                        model.tab = tab
+                    } label: {
+                        Text(tab.title(english)).lineLimit(1).padding(.horizontal, 9).frame(height: 25)
+                            .background(model.tab == tab ? Color(nsColor: .controlBackgroundColor) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(model.tab == tab ? .isSelected : [])
+                }
+            }.fixedSize().padding(3).background(Color.secondary.opacity(0.13), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityElement(children: .contain).accessibilityLabel(t("监控页面", "Monitor view"))
             Spacer(minLength: 14)
             Group {
                 if let prompt = searchPrompt {
@@ -833,7 +973,7 @@ struct ActivityDashboard: View {
                     Label(t("更新于 ", "Updated ") + date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute().second().locale(Locale(identifier: "en_GB"))), systemImage: "waveform.path.ecg")
                         .foregroundStyle(.secondary)
                 }
-            }.frame(maxWidth: 222, alignment: .trailing)
+            }.lineLimit(1).frame(maxWidth: 222, alignment: .trailing)
             Button { model.settingsPage = 0; model.showSettings = true } label: {
                 Image(systemName:"gearshape").font(.system(size:16)).frame(width:30,height:30)
             }.buttonStyle(.plain).padding(.leading,6).accessibilityLabel(t("监控设置","Monitor settings")).help(t("监控设置","Monitor settings"))
@@ -843,7 +983,7 @@ struct ActivityDashboard: View {
     var body: some View {
         VStack(spacing: 12) {
             navigation
-            if model.tab != .history && model.tab != .hardware { cards }
+            if ![.history, .hardware, .review, .development].contains(model.tab) { cards }
             Group {
                 switch model.tab {
                 case .overview: overview
@@ -851,12 +991,17 @@ struct ActivityDashboard: View {
                 case .ports: networkPage
                 case .hardware: hardwarePage
                 case .disk: disk
-                case .development: projects
+                case .development: projectTabs
+                case .review: ReviewPanel(model: model, en: english)
                 case .history: timeline
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
             HStack {
+                WatchStatusButton(store: model.watch, en: english) {
+                    model.reviewMode = .tasks
+                    model.tab = .review
+                }
                 if model.saveFailed {
                     Text(t("历史存储操作失败，请检查目录权限", "History storage error. Check permissions.")).foregroundColor(.orange)
                 } else if model.tab == .history {
@@ -1116,5 +1261,18 @@ extension ActivityDashboard {
                 }
             }
         }.padding(12).background(Color.purple.opacity(0.06))
+    }
+}
+
+struct WatchStatusButton: View {
+    @ObservedObject var store: ActivityWatchStore
+    let en: Bool
+    let action: () -> Void
+    var body: some View {
+        if store.activeCount > 0 {
+            Button(action: action) { Label(store.statusText, systemImage: "eye") }.buttonStyle(.link)
+        } else if !store.reports.isEmpty {
+            Button(en ? "Task reports" : "查看任务报告", action: action).buttonStyle(.link)
+        }
     }
 }

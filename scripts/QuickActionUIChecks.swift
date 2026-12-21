@@ -35,7 +35,10 @@ import CoreImage
   panel.search.stringValue = "1700000000000"; panel.rebuild()
   precondition(panel.results.first?.id == "content.text")
   precondition(panel.results.contains { $0.id == "content.currencyHint" }, "Timestamp input also offers currency without displacing timestamp")
+  panel.search.stringValue = "端口 3000"; panel.rebuild()
+  guard case .command("activity.port.3000") = panel.results.first?.destination else { fatalError("Missing port command") }
   panel.search.stringValue = "100"; panel.rebuild()
+  precondition(panel.results.contains { $0.id == "content.port" })
   precondition(Set(["content.currencyHint", "content.mathHint", "content.unitHint"]).isSubset(of: Set(panel.results.map(\.id))))
   let hintIndex = panel.results.firstIndex { $0.id == "content.currencyHint" }!
   panel.table.selectRowIndexes(IndexSet(integer: hintIndex), byExtendingSelection: false)

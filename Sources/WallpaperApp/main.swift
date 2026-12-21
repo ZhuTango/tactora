@@ -836,6 +836,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             command("text", "文本处理", "Text Tools", "JSON 时间戳 timestamp 格式化 对比", "text.alignleft", feature: .text),
             command("today", "今天的日期事项", "Today's Calendar", "日历 今天 日期 calendar today", "calendar", feature: .calendar),
             command("activity", "系统监控", "System Monitor", "Vitals CPU 内存 网络 磁盘 端口 进程 memory network disk port", "waveform.path.ecg"),
+            command("activity.lag", "刚才卡了", "Recent slowdown", "卡顿 回看 卡了 卡慢 why slow lag", "waveform.path.ecg"),
+            command("activity.tasks", "任务报告", "Watched tasks", "跟踪进程 任务 防休眠 watch", "eye"),
+            command("activity.compare", "观察效果", "Before and after", "优化 性能 对比 compare", "timer"),
+            command("activity.ask", "本机问诊", "Ask about this Mac", "AI 诊断 内存 卡顿 ai diagnostics", "sparkles"),
+            command("activity.handoff", "交接与消耗", "Handoff and usage", "AI 项目 Codex token 用量", "list.bullet.rectangle"),
+            command("activity.bench", "本地模型实测", "Local model benchmark", "Ollama 模型 benchmark", "gauge"),
             command("fans", "风扇温控设置", "Fan Settings", "风扇 温度 temperature fan", "fan"),
             command("awake.30", "防休眠 30 分钟", "Keep Awake 30 Minutes", "待机 唤醒 awake", "sun.max", feature: .awake),
             command("awake.stop", "停止防休眠", "Stop Keep Awake", "关闭 停止 awake", "moon", feature: .awake),
@@ -900,7 +906,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do { try keepAwake.start(minutes: minutes) } catch { completion(.failure(error)); return }
             context.application?.activate(options: [])
         case .command(let id):
-            if id.hasPrefix("window."), let layout = WindowLayout(rawValue: String(id.dropFirst(7))) {
+            if id.hasPrefix("activity.port."), let port = QuickAction.portNumber(String(id.dropFirst("activity.port.".count))) {
+                activityWindow.findPort(port)
+            } else if id.hasPrefix("window."), let layout = WindowLayout(rawValue: String(id.dropFirst(7))) {
                 guard available(.windows) else { return }
                 guard AXIsProcessTrusted() else { settings("windows"); completion(.success(())); return }
                 guard context.application?.isTerminated == false, let target = context.window else { fail("原应用没有可调整的窗口，或窗口已关闭。"); return }
@@ -920,6 +928,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case "text": guard available(.text) else { return }; showTextTools()
                 case "today": guard available(.calendar) else { return }; calendarTool.showToday()
                 case "activity": showActivity()
+                case "activity.lag": activityWindow.showReview(.incident)
+                case "activity.compare": activityWindow.showReview(.change)
+                case "activity.tasks": activityWindow.showReview(.tasks)
+                case "activity.ask": activityWindow.showReview(.question)
+                case "activity.handoff": activityWindow.showProjects(1)
+                case "activity.bench": activityWindow.showProjects(2)
                 case "fans": showFanSettings()
                 case "apps": guard available(.apps) else { return }; settings("apps")
                 case "awake.30":
@@ -1013,7 +1027,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ocr.refreshEnabled()
             clipboardWindow?.close(); clipboardWindow = nil
         case .awake:
-            if !enabled { keepAwake.stop() }
+            if !enabled { keepAwake.stop(); activityWindow.releaseTaskAssertions() }
         case .windows:
             windowManager.setEnabled(enabled)
         case .wallpaper:
@@ -1036,6 +1050,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fanControl.stop()
         screenshots.stop()
         ocr?.stop()
+        activityWindow.stopWatching()
         monitorShortcut.stop()
         quickShortcut.stop()
         quickWindow?.close()

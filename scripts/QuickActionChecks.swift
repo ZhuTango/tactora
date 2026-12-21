@@ -15,6 +15,10 @@ import Foundation
   let unicode = QuickAction(id:"unicode",title:"😀微信 Café",destination:.command("test"))
   precondition(unicode.highlightRanges("wx").first?.location == 2)
   precondition(unicode.highlightRanges("cafe").count == 4)
+  for query in ["端口 3000", ":3000", "PORT 3000", "3000"] { precondition(QuickAction.portNumber(query) == 3000) }
+  for query in ["", "0", "-1", "65536", "port 80 HTTP", "1.1", "端口", "http://1", "100 cm"] {
+   precondition(QuickAction.portNumber(query) == nil)
+  }
   let history = QuickActionHistory(defaults: defaults)
   let actions = [
    QuickAction(id:"window",title:"最大化",keywords:"maximize 放大",destination:.command("window")),

@@ -32,6 +32,18 @@ struct QuickAction {
         titleIndex = QuickActionHighlightIndex(title)
     }
 
+    static func portNumber(_ query: String) -> Int? {
+        guard query.utf8.count <= 20 else { return nil }
+        var value = query.lowercased()
+        for prefix in ["端口", "port", ":"] where value.hasPrefix(prefix) {
+            value = String(value.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            break
+        }
+        guard !value.isEmpty, value.utf8.count <= 5, value.utf8.allSatisfy({ (48...57).contains($0) }),
+              let number = Int(value), (1...65535).contains(number) else { return nil }
+        return number
+    }
+
     func highlightRanges(_ query: String) -> [NSRange] { titleIndex.ranges(query) }
 
     func matchRank(_ query: String) -> Int? {
