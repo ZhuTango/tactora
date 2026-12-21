@@ -8,6 +8,7 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
     private let openWindow: () -> Void
     private let panel = NSPopover()
     private var item: NSStatusItem?
+    private var clickMonitors: [Any] = []
     private var changes: AnyCancellable?
     private var lastIcon = ""
     private var lastTitle = ""
@@ -26,11 +27,11 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
         update()
     }
 
-    func languageChanged() { panel.close(); panel.contentViewController = nil; update() }
+    func languageChanged() { closePanel(); update() }
     func stop() { changes?.cancel(); changes = nil; remove() }
 
     private func remove() {
-        panel.close()
+        closePanel()
         if let item { NSStatusBar.system.removeStatusItem(item) }
         item = nil
         lastIcon = ""
@@ -72,16 +73,59 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
 
     @objc private func toggle() {
         guard let button = item?.button else { return }
-        if panel.isShown { panel.performClose(nil); return }
-        panel.contentViewController = NSHostingController(rootView: ProxyQuickPanel(model: model) { [weak self] in
-            self?.panel.performClose(nil)
+        if panel.isShown { closePanel(); return }
+        let content = ProxyQuickPanel(model: model, dismiss: { [weak self] in
+            self?.closePanel()
+        }, openWindow: { [weak self] in
+            self?.closePanel()
             self?.openWindow()
         })
+        panel.contentViewController = NSHostingController(rootView: content)
         panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    static func shouldDismissClick(in target: NSWindow?, panelWindow: NSWindow, buttonWindow: NSWindow?) -> Bool {
+        guard let target else { return true }
+        // The status button toggles the panel itself. Pickers use a separate menu window.
+        if target === buttonWindow || target.level >= .popUpMenu { return false }
+        var window: NSWindow? = target
+        while let current = window {
+            if current === panelWindow { return false }
+            window = current.parent ?? current.sheetParent
+        }
+        return true
+    }
+
+    func popoverDidShow(_ notification: Notification) {
         model.visible(true, quick: true)
+        clearClickMonitors()
+        // A menu bar app can stay inactive while its popover is visible. Local
+        // events cover our own windows, global events cover Finder and other apps.
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let local = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
+            if let self, let window = self.panel.contentViewController?.view.window,
+               Self.shouldDismissClick(in: event.window, panelWindow: window, buttonWindow: self.item?.button?.window) {
+                self.closePanel()
+            }
+            return event
+        }) { clickMonitors.append(local) }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
+            self?.closePanel()
+        }) { clickMonitors.append(global) }
+    }
+
+    private func clearClickMonitors() {
+        clickMonitors.forEach { NSEvent.removeMonitor($0) }
+        clickMonitors.removeAll()
+    }
+
+    private func closePanel() {
+        clearClickMonitors()
+        panel.close()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        clearClickMonitors()
         model.visible(false, quick: true)
         panel.contentViewController = nil
     }
@@ -89,6 +133,7 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
 
 @MainActor struct ProxyQuickPanel: View {
     @ObservedObject var model: ProxyModel
+    var dismiss: () -> Void = {}
     let openWindow: () -> Void
 
     var body: some View {
@@ -138,7 +183,14 @@ final class ProxyStatusController: NSObject, NSPopoverDelegate {
                     Label(proxyText("打开管理窗口", "Open Dashboard"), systemImage: "arrow.up.right.square")
                 }
             }.buttonStyle(.link)
-        }.padding(16).frame(width: 354).background(Color(nsColor: .windowBackgroundColor))
+        }.padding(16).frame(width: 354)
+        .background {
+            // Only the exposed background dismisses. Buttons, pickers and scrolling take precedence.
+            Color(nsColor: .windowBackgroundColor)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: dismiss)
+                .accessibilityHidden(true)
+        }
     }
 
     private func choices(_ group: ProxyGroup, _ snapshot: ProxySnapshot) -> some View {

@@ -5,6 +5,30 @@ import SwiftUI
 @main
 @MainActor
 struct ProxyUIChecks {
+    static func quickPanelDismissal() {
+        func window() -> NSWindow {
+            NSWindow(contentRect: NSRect(x: -50_000, y: -50_000, width: 40, height: 40),
+                     styleMask: .borderless, backing: .buffered, defer: true)
+        }
+        let panel = window(), child = window(), icon = window(), menu = window(), other = window()
+        panel.level = .floating
+        menu.level = .popUpMenu
+        panel.addChildWindow(child, ordered: .above)
+        defer { panel.removeChildWindow(child) }
+        precondition(child.parent === panel && [panel, child, icon, menu, other].allSatisfy { !$0.isVisible })
+        func dismiss(_ target: NSWindow?) -> Bool {
+            ProxyStatusController.shouldDismissClick(in: target, panelWindow: panel, buttonWindow: icon)
+        }
+        precondition(!dismiss(panel), "panel click")
+        precondition(!dismiss(child), "child window click")
+        precondition(!dismiss(icon), "status item click")
+        precondition(!dismiss(menu), "popup menu click")
+        precondition(dismiss(other), "unrelated app window click")
+        precondition(dismiss(nil), "click outside app windows")
+        precondition(ProxyStatusController.shouldDismissClick(in: nil, panelWindow: panel, buttonWindow: nil))
+        print("PASS: quick panel dismissal for panel, child, status item, menu and outside clicks")
+    }
+
     static func usageAndFilters(_ defaults: UserDefaults) {
         let now = Date()
         var usage = ProxyUsage(defaults: defaults)
@@ -36,6 +60,7 @@ struct ProxyUIChecks {
 
     static func main() async throws {
         _ = NSApplication.shared
+        quickPanelDismissal()
         let id = UUID().uuidString
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
         let defaults = UserDefaults(suiteName: id)!
