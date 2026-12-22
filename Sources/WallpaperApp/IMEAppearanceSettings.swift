@@ -13,24 +13,42 @@ private extension IMESkin {
     }
 }
 
+/// SwiftUI owns this wrapper's frame. Only an actual content change can
+/// rebuild the AppKit buttons. Sizing must never mutate the live hierarchy.
+private final class IMEPreviewHost: NSView {
+    let candidate = IMECandidateView()
+    var rendered: IMEPreviewContent?
+    override var intrinsicContentSize: NSSize { candidate.frame.size }
+}
+
+private struct IMEPreviewContent: Equatable {
+    let style: IMEAppearance
+    let mode: IMEMode
+    let selection: Int
+    let english: Bool
+    let width: CGFloat
+}
+
 private struct IMEPreview: NSViewRepresentable {
     let style: IMEAppearance
     let mode: IMEMode
+    let width: CGFloat
     @Binding var selection: Int
 
-    func makeNSView(context: Context) -> IMECandidateView { IMECandidateView() }
+    func makeNSView(context: Context) -> IMEPreviewHost {
+        let host = IMEPreviewHost()
+        host.addSubview(host.candidate)
+        return host
+    }
 
-    func updateNSView(_ view: IMECandidateView, context: Context) {
+    func updateNSView(_ host: IMEPreviewHost, context: Context) {
+        let view = host.candidate
         view.onSelect = { selection = $0 }
-        _ = draw(view, width: max(300, view.bounds.width))
-        view.invalidateIntrinsicContentSize()
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IMECandidateView, context: Context) -> CGSize? {
-        draw(nsView, width: min(700, proposal.width ?? 650))
-    }
-
-    private func draw(_ view: IMECandidateView, width: CGFloat) -> NSSize {
+        let content = IMEPreviewContent(style: style, mode: mode, selection: selection,
+                                        english: AppLanguage.english, width: width)
+        guard host.rendered != content else { return }
+        host.rendered = content
+        let oldSize = view.frame.size
         let header: String
         switch mode {
         case .light: header = imeText("轻量 · 雾凇拼音", "Light · Rime Ice")
@@ -38,10 +56,15 @@ private struct IMEPreview: NSViewRepresentable {
         case .ai: header = imeText("AI · 本地助手", "AI · Local assistant")
         }
         let samples = ["长离", "常理", "厂里", "昌黎", "常例", "常礼", "长立", "场里", "长利"]
-        return view.render(words: Array(samples.prefix(style.pageSize)), highlighted: min(selection, style.pageSize - 1),
+        let newSize = view.render(words: Array(samples.prefix(style.pageSize)), highlighted: min(selection, style.pageSize - 1),
                            header: header, page: imeText("第 1 页", "Page 1"),
                            hint: mode == .ai ? style.aiShortcuts.hint(english: AppLanguage.english) : "",
                            style: style, available: NSSize(width: width, height: 600))
+        if newSize != oldSize { host.invalidateIntrinsicContentSize() }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: IMEPreviewHost, context: Context) -> CGSize? {
+        nsView.intrinsicContentSize
     }
 }
 
@@ -49,6 +72,7 @@ struct IMEAppearanceSettings: View {
     @Binding var style: IMEAppearance
     let mode: IMEMode
     @State private var highlighted = 0
+    @State private var previewWidth: CGFloat = 650
 
     private var defaultLayout: IMEAppearance {
         var layout = IMEAppearance()
@@ -134,10 +158,17 @@ struct IMEAppearanceSettings: View {
                     .accessibilityIdentifier("ime.resetAppearance")
             }
             HStack(spacing: 10) { ForEach(IMESkin.allCases, id: \.self) { skinButton($0) } }
-            IMEPreview(style: style, mode: mode, selection: $highlighted)
+            IMEPreview(style: style, mode: mode, width: previewWidth, selection: $highlighted)
                 .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
                 .padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 88)
                 .background(.black.opacity(0.065), in: RoundedRectangle(cornerRadius: 10))
+                .background {
+                    GeometryReader { proxy in
+                        let width = max(120, min(700, floor(proxy.size.width) - 16))
+                        Color.clear.onAppear { previewWidth = width }
+                            .onChange(of: width) { previewWidth = $0 }
+                    }
+                }
             geometry
             HStack(spacing: 18) {
                 Toggle(imeText("显示序号", "Numbers"), isOn: $style.showNumbers)

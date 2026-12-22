@@ -13,5 +13,6 @@ for check in IMEEngineChecks IMEFrontendChecks; do
     env DYLD_LIBRARY_PATH="$ime_dist/lib:$ime_dist/lib/rime-plugins" TACTORA_IME_ROOT="$work/$check-user" \
         TACTORA_IME_RESOURCES="$PWD/.build/ime/prepared" "$work/$check"
 done
+bash scripts/test-ime-layout.sh
 bash scripts/test-ime-settings.sh
 bash scripts/test-ime-ai.sh
