@@ -1,0 +1,35 @@
+方寸输入法 · Tactora Input Method
+
+librime 1.19.0 and librime-octagram 57d18b9
+Copyright (c) 2014, RIME Developers
+BSD 3-Clause. See BSD-Rime.txt.
+https://github.com/rime/librime/tree/1.19.0
+https://github.com/lotem/librime-octagram/tree/57d18b9
+The native libraries come from the unmodified upstream macOS universal release,
+re-signed for the enclosing bundle. No third-party Lua scripts are executed.
+
+雾凇拼音 (Rime Ice), iDvel and contributors
+GPL-3.0-only. See GPL-3.0.txt.
+https://github.com/iDvel/rime-ice/tree/a324536f15d62f0f46315c4ee93f58d01d294342
+The Chinese and English tables are compiled with adapted full-pinyin and
+Flypy spelling rules. The app uses its own candidate window and key bindings.
+
+万象拼音 (Wanxiang), amzxyz and contributors
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+https://github.com/amzxyz/rime-wanxiang/releases/tag/v18.4.1
+https://github.com/amzxyz/rime-wanxiang-data/releases/tag/LTS
+We compile the base simplified Chinese dictionaries, normalize pinyin tones
+for typing and use a custom schema with optional upstream grammar settings.
+The separate optional grammar model is downloaded only on request.
+
+Source and reproducible data preparation instructions
+https://github.com/ZhuTango/tactora
+scripts/prepare-ime.py, Resources/InputMethod/Rime, scripts/build-ime.sh
+
+llama.cpp b13598, Copyright (c) 2023–2026 The ggml authors
+MIT. See llama.cpp-LICENSE.txt in Apple Silicon builds.
+https://github.com/ggml-org/llama.cpp/releases/tag/b13598
+The offline completion tool is only used for an explicitly requested rewrite.
+Optional Qwen2.5-0.5B-Instruct weights from the Ollama registry (Apache 2.0).
+https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct
+https://ollama.com/library/qwen2.5:0.5b

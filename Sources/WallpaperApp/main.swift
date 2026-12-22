@@ -488,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if ToolFeature.wallpaper.isEnabled() && connected.isEmpty { add("未检测到可配置的屏幕", to: self.menu) }
         self.menu.addItem(.separator())
+        add(AppLanguage.english ? "Input Method Settings…" : "输入法设置…", to: self.menu, action: #selector(showInputMethodSettings))
         add("设置…", to: self.menu, action: #selector(showSettings), key: ",")
         add(AppLanguage.english ? "Check Permissions…" : "权限检查…", to: self.menu, action: #selector(showPermissions))
         add(AppLanguage.english ? "Check for Updates…" : "检查更新…", to: self.menu, action: #selector(checkForUpdates))
@@ -987,13 +988,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func captureText() { ocr.capture() }
     @objc private func showKeyboardSettings() { showClipboardSettings(); clipboardSettings?.selectSection("keyboard") }
+    @objc private func showInputMethodSettings() { showClipboardSettings(); clipboardSettings?.selectSection("inputMethod") }
 
     @objc private func showSettings() { showClipboardSettings(); clipboardSettings?.selectSection("general") }
 
     @objc private func showClipboardSettings() {
         if clipboardSettings == nil {
             let settings = ClipboardSettingsWindow(store: clipboard)
-            settings.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: appSwitcher, windowManager: windowManager, keepAwake: keepAwake, ocr: ocr, textShortcut: textShortcut, keyboard: keyboardManager, calendar: calendarTool, fans: fanControl, quickActionsView: QuickActionsSettingsView(manager: quickShortcut, monitor: monitorShortcut), screenshotView: ScreenshotSettingsView(manager: screenshots))
+            settings.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: appSwitcher, windowManager: windowManager, keepAwake: keepAwake, ocr: ocr, textShortcut: textShortcut, keyboard: keyboardManager, calendar: calendarTool, fans: fanControl, quickActionsView: QuickActionsSettingsView(manager: quickShortcut, monitor: monitorShortcut), screenshotView: ScreenshotSettingsView(manager: screenshots), inputMethodView: IMESettingsView.hosted())
             settings.onLidSleepChange = { [weak self] in self?.lidDisplaySleep.refresh() }
             settings.onFeatureChange = { [weak self] feature, enabled in self?.applyFeature(feature, enabled: enabled) }
             settings.onLanguageChange = { [weak self] in

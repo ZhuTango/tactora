@@ -1,0 +1,104 @@
+import Foundation
+
+enum IMEMode: String, CaseIterable {
+    case light, smart, ai
+}
+
+/// The input method may run without the menu-bar app. Replace each preference
+/// independently so a change on one side never overwrites a different field.
+enum IMEPreferences {
+    #if IME_TESTS
+    static let changed = Notification.Name("local.tango.macbglive.ime.tests.\(ProcessInfo.processInfo.processIdentifier)")
+    #else
+    static let changed = Notification.Name("local.tango.macbglive.inputmethod.changed")
+    #endif
+    static let root: URL = {
+        #if IME_TESTS
+        if let path = ProcessInfo.processInfo.environment["TACTORA_IME_ROOT"] {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Tactora/InputMethod", isDirectory: true)
+    }()
+    static let dataDirectory = root.appendingPathComponent("Rime", isDirectory: true)
+
+    static func makeDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    private static func read(_ key: String) -> String {
+        (try? String(contentsOf: root.appendingPathComponent(key), encoding: .utf8)) ?? ""
+    }
+
+    private static func write(_ key: String, _ value: String) {
+        guard read(key) != value else { return }
+        do {
+            try makeDirectory(root)
+            try value.write(to: root.appendingPathComponent(key), atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("Unable to save input method preference %@", key)
+        }
+        notify()
+    }
+
+    static func notify() {
+        DistributedNotificationCenter.default().postNotificationName(changed, object: nil, userInfo: nil,
+                                                                      deliverImmediately: true)
+    }
+
+    static var mode: IMEMode {
+        get { IMEMode(rawValue: read("mode")) ?? .light }
+        set { write("mode", newValue.rawValue) }
+    }
+    static var flypy: Bool {
+        get { read("layout") == "flypy" }
+        set { write("layout", newValue ? "flypy" : "pinyin") }
+    }
+    static var ollamaModel: String {
+        get { read("ollama") }
+        set { write("ollama", newValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+}
+
+enum IMEPhraseError: Error, Equatable {
+    case invalidLine(Int), tooMany
+}
+
+extension IMEPreferences {
+    static let phrases = dataDirectory.appendingPathComponent("custom_phrase.txt")
+
+    static func phraseList() throws -> String {
+        guard FileManager.default.fileExists(atPath: phrases.path) else { return "" }
+        let table = try String(contentsOf: phrases, encoding: .utf8)
+        return table.split(whereSeparator: \.isNewline).compactMap { row -> String? in
+            guard row.first != "#" else { return nil }
+            let fields = row.split(separator: "\t")
+            return fields.count >= 2 ? "\(fields[1])=\(fields[0])" : nil
+        }.joined(separator: "\n")
+    }
+
+    static func savePhrases(_ text: String) throws {
+        var rows = ["# Rime table", "# coding: utf-8", "#@/db_name\tcustom_phrase.txt", "#@/db_type\ttabledb"]
+        var entries = Set<String>()
+        for (index, line) in text.components(separatedBy: "\n").enumerated() {
+            let line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, (1...32).contains(parts[0].utf8.count),
+                  parts[0].utf8.allSatisfy({ (97...122).contains($0) }),
+                  (1...128).contains(parts[1].count), !parts[1].hasPrefix("#"),
+                  parts[1].rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+            else { throw IMEPhraseError.invalidLine(index + 1) }
+            let key = parts[1] + "\t" + parts[0]
+            guard entries.insert(key).inserted else { continue }
+            guard entries.count <= 1000 else { throw IMEPhraseError.tooMany }
+            rows.append(key + "\t" + String(1001 - entries.count))
+        }
+        try makeDirectory(dataDirectory)
+        try (rows.joined(separator: "\n") + "\n").write(to: phrases, atomically: true, encoding: .utf8)
+        notify()
+    }
+}

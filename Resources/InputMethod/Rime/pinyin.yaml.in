@@ -1,0 +1,63 @@
+schema:
+  schema_id: @ID@
+  name: @NAME@
+  version: '1'
+  dependencies: [melt_eng]
+switches:
+  - { name: ascii_mode, reset: 0, states: [中文, ASCII] }
+engine:
+  processors: [speller, punctuator, selector, navigator, express_editor]
+  segmentors: [abc_segmentor, punct_segmentor, fallback_segmentor]
+  translators: [punct_translator, table_translator@custom_phrase, script_translator, table_translator@english]
+  filters: [uniquifier]
+menu:
+  page_size: 5
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: " '"
+  algebra:
+@ALGEBRA@
+translator:
+  dictionary: @DICTIONARY@
+  prism: @ID@
+  user_dict: @DICTIONARY@
+  enable_sentence: true
+  enable_completion: true
+  enable_user_dict: true
+  initial_quality: 2
+  max_homophones: 8
+  max_word_length: 7
+  core_word_length: 4
+custom_phrase:
+  dictionary: ""
+  user_dict: custom_phrase
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 99
+english:
+  dictionary: melt_eng
+  enable_sentence: false
+  enable_user_dict: false
+  enable_completion: true
+  initial_quality: 0.8
+punctuator:
+  half_shape:
+    ',': {commit: '，'}
+    '.': {commit: '。'}
+    '!': {commit: '！'}
+    '?': {commit: '？'}
+    ':': {commit: '：'}
+    ';': {commit: '；'}
+    '(': {commit: '（'}
+    ')': {commit: '）'}
+    '[': {commit: '【'}
+    ']': {commit: '】'}
+    '<': {commit: '《'}
+    '>': {commit: '》'}
+    '"': {pair: ['“', '”']}
+    "'": {pair: ['‘', '’']}
+    '\': {commit: '、'}
+    '$': {commit: '￥'}
+    '^': {commit: '……'}
+    '_': {commit: '——'}

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleIdentifier</key><string>local.tango.macbglive.inputmethod.Tactora</string>
+    <key>CFBundleExecutable</key><string>TactoraIME</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleName</key><string>方寸输入法</string>
+    <key>CFBundleDisplayName</key><string>方寸输入法</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleIconFile</key><string>AppIcon.icns</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key><true/>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>127.0.0.1</key>
+            <dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
+        </dict>
+    </dict>
+    <key>InputMethodConnectionName</key><string>local.tango.macbglive.inputmethod.Tactora_Connection</string>
+    <key>InputMethodServerControllerClass</key><string>TactoraInputController</string>
+    <key>tsInputMethodIconFileKey</key><string>MenuIcon.png</string>
+    <key>tsInputMethodCharacterRepertoireKey</key><array><string>Hans</string><string>Hant</string><string>Latn</string></array>
+    <key>TICapsLockLanguageSwitchCapable</key><true/>
+    <key>ComponentInputModeDict</key>
+    <dict>
+        <key>tsInputModeListKey</key>
+        <dict>
+            <key>local.tango.macbglive.inputmethod.Tactora.pinyin</key>
+            <dict>
+                <key>TISInputSourceID</key><string>local.tango.macbglive.inputmethod.Tactora.pinyin</string>
+                <key>tsInputModePrimaryInScriptKey</key><true/>
+                <key>tsInputModeIsVisibleKey</key><true/>
+                <key>tsInputModeDefaultStateKey</key><true/>
+                <key>tsInputModeScriptKey</key><string>smSimpChinese</string>
+                <key>tsInputModeMenuIconFileKey</key><string>MenuIcon.png</string>
+                <key>tsInputModeAlternateMenuIconFileKey</key><string>MenuIcon.png</string>
+                <key>tsInputModePaletteIconFileKey</key><string>MenuIcon.png</string>
+            </dict>
+        </dict>
+        <key>tsVisibleInputModeOrderedArrayKey</key><array><string>local.tango.macbglive.inputmethod.Tactora.pinyin</string></array>
+    </dict>
+</dict>
+</plist>

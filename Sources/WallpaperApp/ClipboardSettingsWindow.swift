@@ -195,7 +195,7 @@ final class ClipboardSettingsWindow: NSWindowController, NSWindowDelegate, NSTab
         let alert = NSAlert(); alert.messageText = AppLanguage.text("无法保存剪贴板设置"); alert.informativeText = error.localizedDescription
         alert.runModal()
     }
-    func configureUnified(backgroundMenu: NSMenu, appSwitcher: AppSwitcher? = nil, windowManager: WindowManager? = nil, keepAwake: KeepAwake? = nil, ocr: OCRManager? = nil, textShortcut: TextToolsShortcut? = nil, keyboard: KeyboardManager? = nil, calendar: CalendarTool? = nil, fans: FanControlManager? = nil, quickActionsView: NSView? = nil, screenshotView: NSView? = nil) {
+    func configureUnified(backgroundMenu: NSMenu, appSwitcher: AppSwitcher? = nil, windowManager: WindowManager? = nil, keepAwake: KeepAwake? = nil, ocr: OCRManager? = nil, textShortcut: TextToolsShortcut? = nil, keyboard: KeyboardManager? = nil, calendar: CalendarTool? = nil, fans: FanControlManager? = nil, quickActionsView: NSView? = nil, screenshotView: NSView? = nil, inputMethodView: NSView? = nil) {
         guard tabs == nil, let window, let clipboardView = window.contentView else { return }
         self.backgroundMenu = backgroundMenu
         window.appearance = NSAppearance(named: .darkAqua)
@@ -249,6 +249,12 @@ final class ClipboardSettingsWindow: NSWindowController, NSWindowDelegate, NSTab
             let item = NSTabViewItem(identifier: "apps")
             item.label = AppLanguage.english ? "Apps" : "应用切换"
             item.view = AppSwitcherSettingsView(manager: appSwitcher)
+            tabs.addTabViewItem(item)
+        }
+        if let inputMethodView {
+            let item = NSTabViewItem(identifier: "inputMethod")
+            item.label = AppLanguage.english ? "IME" : "输入法"
+            item.view = inputMethodView
             tabs.addTabViewItem(item)
         }
         if let windowManager {
@@ -326,6 +332,7 @@ final class ClipboardSettingsWindow: NSWindowController, NSWindowDelegate, NSTab
         for item in visible { tabs.addTabViewItem(item) }
         picker.segmentCount = visible.count
         for (index, item) in visible.enumerated() { picker.setLabel(item.label, forSegment: index) }
+        picker.controlSize = visible.count > 12 ? .small : .regular
         tabs.delegate = self
         selectSection(selected)
     }

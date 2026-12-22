@@ -74,6 +74,7 @@ xcrun swiftc Sources/WallpaperApp/ToolIcon.swift scripts/icon.swift -o .build/ic
 .build/icon-builder .build/AppIcon.iconset
 iconutil -c icns .build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+SIGNING_IDENTITY="$SIGNING_IDENTITY" bash scripts/build-ime.sh "$APP"
 # Default designated requirement is certificate-bound for a real signing identity.
 # Never replace it with an identifier-only requirement (which would weaken trust).
 codesign --force --sign "$SIGNING_IDENTITY" "$APP"

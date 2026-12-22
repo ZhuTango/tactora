@@ -1,0 +1,17 @@
+config_version: "1"
+schema_list:
+  - schema: ice
+  - schema: smart
+  - schema: ice_flypy
+  - schema: smart_flypy
+menu:
+  page_size: 5
+  alternative_select_keys: '12345'
+switcher:
+  hotkeys: []
+key_binder:
+  bindings: []
+recognizer:
+  patterns: {}
+punctuator:
+  half_shape: {}

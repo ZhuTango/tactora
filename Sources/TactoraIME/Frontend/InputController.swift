@@ -1,0 +1,259 @@
+import AppKit
+import Carbon.HIToolbox
+import InputMethodKit
+
+@objc(TactoraInputController)
+final class TactoraInputController: IMKInputController {
+    private lazy var composition = IMEComposition { [weak self] in self?.client() }
+
+    override func activateServer(_ sender: Any!) {
+        super.activateServer(sender)
+        composition.activate()
+    }
+
+    override func deactivateServer(_ sender: Any!) {
+        composition.finish()
+        composition.closeSession()
+        super.deactivateServer(sender)
+    }
+
+    override func inputControllerWillClose() {
+        composition.closeSession()
+        super.inputControllerWillClose()
+    }
+
+    override func hidePalettes() { composition.hidePalettes() }
+    override func commitComposition(_ sender: Any!) { composition.finish() }
+
+    override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        guard let event, let input = client() else { return false }
+        return composition.handle(event, client: input)
+    }
+
+    override func menu() -> NSMenu! {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let selected = IMEPreferences.mode
+        for (key, selector) in [(IMEMode.light, #selector(light(_:))),
+                                (.smart, #selector(smart(_:))), (.ai, #selector(ai(_:)))] {
+            let item = menu.addItem(withTitle: key.menuTitle, action: selector, keyEquivalent: "")
+            item.state = key == selected ? .on : .off
+        }
+        if let error = composition.error {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: error, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        return menu
+    }
+
+    // IMK forwards menu commands a dictionary rather than the original menu item.
+    @objc private func light(_ sender: Any?) { IMEPreferences.mode = .light }
+    @objc private func smart(_ sender: Any?) { IMEPreferences.mode = .smart }
+    @objc private func ai(_ sender: Any?) { IMEPreferences.mode = .ai }
+}
+
+// IMK owns one controller per client. Keep all composition and AI state local to
+// that controller, including the active panel and any pending request.
+final class IMEComposition: NSObject {
+    typealias Rewrite = (String, IMEAIAction, String) async throws -> String
+    private let client: () -> IMKTextInput?
+    private let rewriteText: Rewrite
+    var error: String? { engine?.error }
+
+    init(rewrite: @escaping Rewrite = IMELocalAI.rewrite, client: @escaping () -> IMKTextInput?) {
+        self.rewriteText = rewrite
+        self.client = client
+    }
+
+    private var engine: RimeSession?
+    private var panel: CandidatePanel?
+    private var mode = IMEPreferences.mode
+    private var active = false
+    private var marked = false
+    private var feedback: IMEFeedback?
+    private var request: Task<Void, Never>?
+    private let selection = NSRange(location: NSNotFound, length: NSNotFound)
+
+    func activate() {
+        if !active {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(preferencesChanged(_:)), name: IMEPreferences.changed,
+                object: nil, suspensionBehavior: .deliverImmediately)
+            active = true
+        }
+        applyPreferences()
+    }
+
+    @objc private func preferencesChanged(_ notification: Notification) {
+        guard active else { return }
+        applyPreferences()
+        if marked, let client = client(), let engine { present(engine.snapshot, to: client) }
+    }
+
+    private func applyPreferences() {
+        cancelRequest()
+        mode = IMEPreferences.mode
+        engine?.switchMode(mode)
+    }
+
+    func hidePalettes() {
+        cancelRequest()
+        hidePanel()
+    }
+
+    func closeSession() {
+        active = false
+        DistributedNotificationCenter.default().removeObserver(self, name: IMEPreferences.changed, object: nil)
+        cancelRequest()
+        hidePanel()
+        panel = nil
+        engine = nil
+        marked = false
+    }
+
+    private func hidePanel() {
+        panel?.dismiss()
+    }
+
+    func finish() {
+        cancelRequest()
+        defer { hidePanel() }
+        guard marked, let engine else { return }
+        let snapshot = engine.snapshot
+        // Preserve partial conversions when the client ends a composition. An AI
+        // preview must never be inserted as a side effect of changing focus.
+        let text = snapshot.commitPreview.isEmpty ? snapshot.raw : snapshot.commitPreview
+        engine.clear()
+        marked = false
+        client()?.insertText(text, replacementRange: selection)
+    }
+
+    func handle(_ event: NSEvent, client input: IMKTextInput) -> Bool {
+        guard event.type == .keyDown, RimeSession.isReady else { return false }
+        if !active { activate() }
+        if engine == nil { engine = RimeSession() }
+        guard let engine else { return false }
+        let preview: String? = {
+            if case let .preview(value) = feedback { return value }
+            return nil
+        }()
+        let key = IMEKey.resolve(code: Int(event.keyCode), text: event.characters ?? "",
+                                 flags: event.modifierFlags, composing: marked, ai: mode == .ai,
+                                 waiting: request != nil, previewing: preview != nil)
+        switch key {
+        case .pass: return false
+        case .finishAndPass: finish(); return false
+        case .wait: return true
+        case .escape:
+            if feedback == nil { engine.clear() }
+            cancelRequest()
+        case .commitRaw, .acceptAI:
+            let text = preview ?? engine.snapshot.raw
+            cancelRequest()
+            engine.clear()
+            marked = false
+            input.insertText(text, replacementRange: selection)
+            hidePanel()
+            return true
+        case .select(let index):
+            select(index)
+            return true
+        case .rewrite(let action):
+            if !event.isARepeat { rewrite(action, client: input) }
+            return true
+        case .send(let code):
+            cancelRequest()
+            let accepted = engine.process(code)
+            if !accepted {
+                if marked && (0xff52...0xff56).contains(code) { render(input); return true }
+                if marked { finish() }
+                return false
+            }
+        }
+        render(input)
+        return true
+    }
+
+    private func select(_ index: Int) {
+        guard active, marked, let engine, let input = client() else { return }
+        cancelRequest()
+        let items = engine.snapshot.candidates
+        if items.isEmpty && index == 0 {
+            finish()
+        } else {
+            if items.indices.contains(index) { _ = engine.select(index) }
+            render(input)
+        }
+    }
+
+    private func render(_ input: IMKTextInput) {
+        guard let engine else { return }
+        if let text = engine.takeCommit(), !text.isEmpty {
+            marked = false
+            input.insertText(text, replacementRange: selection)
+        }
+        let state = engine.snapshot
+        guard !state.raw.isEmpty else {
+            if marked {
+                marked = false
+                input.setMarkedText("", selectionRange: NSRange(), replacementRange: selection)
+            }
+            hidePanel()
+            return
+        }
+        let preedit = state.preedit.isEmpty ? state.raw : state.preedit
+        marked = true
+        input.setMarkedText(preedit, selectionRange: NSRange(location: preedit.utf16.count, length: 0),
+                            replacementRange: selection)
+        present(state, to: input)
+    }
+
+    private func present(_ snapshot: RimeSnapshot, to input: IMKTextInput) {
+        var caret = NSRect.zero
+        _ = input.attributes(forCharacterIndex: 0, lineHeightRectangle: &caret)
+        let panel = panel ?? CandidatePanel()
+        self.panel = panel
+        panel.onSelect = { [weak self] in self?.select($0) }
+        panel.display(snapshot, mode: mode, feedback: feedback, caret: caret, clientLevel: Int(input.windowLevel()))
+    }
+
+    private func cancelRequest() {
+        request?.cancel()
+        request = nil
+        feedback = nil
+    }
+
+    private func rewrite(_ action: IMEAIAction, client input: IMKTextInput) {
+        guard active, marked, mode == .ai, let engine else { return }
+        let state = engine.snapshot
+        guard state.candidates.indices.contains(state.highlighted) else { return }
+        let source = state.commitPreview.isEmpty ? state.candidates[state.highlighted] : state.commitPreview
+        cancelRequest()
+        guard !IsSecureEventInputEnabled() else {
+            feedback = .error("安全输入期间无法使用 AI")
+            present(state, to: input)
+            return
+        }
+        feedback = .pending
+        present(state, to: input)
+        let model = IMEPreferences.ollamaModel
+        // No surrounding text, clipboard access or implicit requests on ordinary keys.
+        let rewrite = rewriteText
+        request = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, self?.active == true else { return }
+            let result: IMEFeedback
+            do {
+                let text = try await rewrite(source, action, model)
+                result = .preview(text)
+            } catch {
+                result = .error(error.localizedDescription)
+            }
+            guard !Task.isCancelled, let self, self.active, self.marked, self.mode == .ai,
+                  let current = self.engine?.snapshot, current.raw == state.raw,
+                  let client = self.client() else { return }
+            self.request = nil
+            self.feedback = result
+            self.present(current, to: client)
+        }
+    }
+}
