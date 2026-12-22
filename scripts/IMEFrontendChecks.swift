@@ -38,8 +38,42 @@ private final class TestInput: NSObject, IMKTextInput {
 }
 
 @main struct IMEFrontendChecks {
+    private static func checkAIShortcuts() {
+        var appearance = IMEAppearance()
+        precondition(appearance.aiShortcuts == .controlLetters)
+        let letters = [kVK_ANSI_J, kVK_ANSI_R, kVK_ANSI_Y]
+        let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3]
+        let actions: [IMEAIAction] = [.correct, .polish, .translate]
+        let presets = [appearance.aiShortcuts, .optionLetters, .controlDigits]
+        for style in presets + [.off] {
+            appearance.aiShortcuts = style
+            func key(_ code: Int, _ flags: NSEvent.ModifierFlags, composing: Bool = true,
+                     ai: Bool = true) -> IMEKey {
+                // A non-US layout can supply an unrelated character for a modified key.
+                IMEKey.resolve(code: code, text: "§", flags: flags, composing: composing,
+                               ai: ai, waiting: false, previewing: false, appearance: appearance)
+            }
+            for i in actions.indices {
+                precondition(key(digits[i], .option) == .finishAndPass)
+                precondition(key(digits[i], .option, composing: false) == .pass)
+                for binding in presets {
+                    let code = binding == .controlDigits ? digits[i] : letters[i]
+                    let flags: NSEvent.ModifierFlags = binding == .optionLetters
+                        ? [.option, .shift] : [.control, .shift]
+                    let expected: IMEKey = style == binding ? .rewrite(actions[i]) : .finishAndPass
+                    precondition(key(code, flags) == expected)
+                    precondition(key(code, flags, composing: false) == .pass)
+                    precondition(key(code, flags, ai: false) == .finishAndPass)
+                    precondition(key(code, flags.union(.command)) == .finishAndPass)
+                }
+            }
+        }
+        print("PASS: AI shortcut presets, disabled state and passthrough of Option-1/2/3")
+    }
+
     @MainActor static func main() throws {
         precondition(ProcessInfo.processInfo.environment["TACTORA_IME_ROOT"] != nil)
+        checkAIShortcuts()
         _ = NSApplication.shared
         RimeSession.prepare {}
         precondition(RimeSession.isReady)
@@ -238,7 +272,7 @@ private final class TestInput: NSObject, IMKTextInput {
         IMEPreferences.mode = .ai
         type("nihao")
         waitForMode(.ai)
-        send("¡", code: kVK_ANSI_1, flags: .option)
+        send("J", code: kVK_ANSI_J, flags: [.control, .shift])
         nextRow() // AI work and its preview must survive an accidental row command.
         space()
         precondition(sender.committed.isEmpty)
@@ -254,13 +288,13 @@ private final class TestInput: NSObject, IMKTextInput {
         check("AI-correct-你好")
         IMEPreferences.appearance = IMEAppearance()
         type("nihao")
-        send("™", code: kVK_ANSI_2, flags: .option)
+        send("R", code: kVK_ANSI_R, flags: [.control, .shift])
         waitForPreview()
         escape()
         space()
         check("你好")
         type("nihao")
-        send("£", code: kVK_ANSI_3, flags: .option)
+        send("Y", code: kVK_ANSI_Y, flags: [.control, .shift])
         session.finish()
         session.closeSession()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
@@ -280,7 +314,7 @@ private final class TestInput: NSObject, IMKTextInput {
             type("jintianxiawukaihui")
             waitForMode(.ai)
             precondition(visibleCandidates().first?.toolTip == "今天下午开会")
-            send("£", code: kVK_ANSI_3, flags: .option)
+            send("Y", code: kVK_ANSI_Y, flags: [.control, .shift])
             wait(timeout: 22) { previewText() != nil }
             let translation = previewText()!
             precondition(translation.range(of: "[a-zA-Z]", options: .regularExpression) != nil)
@@ -288,7 +322,7 @@ private final class TestInput: NSObject, IMKTextInput {
             space()
             check(translation)
             session.closeSession()
-            print("Local Qwen option-3 preview and insertion passed: \(translation)")
+            print("Local Qwen Control-Shift-Y preview and insertion passed: \(translation)")
         }
         let safe = NSRect(x: -1200, y: 20, width: 1200, height: 800)
         for caret in [NSPoint(x: -1, y: 22), NSPoint(x: -1200, y: 800)] {

@@ -5,17 +5,24 @@ enum IMEKey: Equatable {
     case pass, finishAndPass, escape, commitRaw, acceptAI, wait
     case send(Int), select(Int), moveRow(forward: Bool), rewrite(IMEAIAction)
 
-    // Option-key events may carry a symbol instead of a digit. Identify the physical
+    // Modified events may carry symbols or control characters. Identify the physical
     // keys, and keep other shortcuts (including Option + arrows) available to the app.
     static func resolve(code: Int, text: String, flags: NSEvent.ModifierFlags, composing: Bool,
                         ai: Bool, waiting: Bool, previewing: Bool, appearance: IMEAppearance) -> Self {
         let modifiers = flags.intersection([.command, .control, .option, .shift])
-        if ai && composing && modifiers == .option {
-            switch code {
-            case kVK_ANSI_1: return .rewrite(.correct)
-            case kVK_ANSI_2: return .rewrite(.polish)
-            case kVK_ANSI_3: return .rewrite(.translate)
-            default: break
+        if ai && composing && !flags.contains(.capsLock) {
+            let keys: [Int]
+            switch appearance.aiShortcuts {
+            case .controlLetters where modifiers == [.control, .shift],
+                 .optionLetters where modifiers == [.option, .shift]:
+                keys = [kVK_ANSI_J, kVK_ANSI_R, kVK_ANSI_Y]
+            case .controlDigits where modifiers == [.control, .shift]:
+                keys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3]
+            default:
+                keys = []
+            }
+            if let index = keys.firstIndex(of: code) {
+                return .rewrite([.correct, .polish, .translate][index])
             }
         }
         if !modifiers.isDisjoint(with: [.command, .control, .option]) || flags.contains(.capsLock) {

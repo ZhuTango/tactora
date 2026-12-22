@@ -132,8 +132,27 @@ struct IMESettingsChecks {
             try bitmap.representation(using: .png, properties: [:])!
                 .write(to: URL(fileURLWithPath: output).appendingPathComponent(name))
         }
+        let shortcutPicker = descendants(host).compactMap { $0 as? NSPopUpButton }
+            .first { $0.itemTitles.contains("⌃⇧J  /  ⌃⇧R  /  ⌃⇧Y") }
+        if let picker = shortcutPicker {
+            for (index, keys) in IMEAIShortcuts.allCases.enumerated() {
+                picker.selectItem(at: index)
+                picker.sendAction(picker.action!, to: picker.target)
+                settle()
+                precondition(IMEPreferences.appearance.aiShortcuts == keys)
+            }
+        } else {
+            // Some SwiftUI pickers expose only the selected item to AppKit.
+            style.aiShortcuts = .off
+            IMEPreferences.appearance = style
+            settle()
+        }
+        precondition(!preview.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("⌃⇧") })
         click(680, 247)
-        precondition(IMEPreferences.appearance == defaults)
+        var reset = defaults
+        reset.aiShortcuts = .off
+        precondition(IMEPreferences.appearance == reset)
+        print("PASS: disabling AI shortcuts hides hints and survives a layout reset")
         style.fontSize = 500
         style.pageSize = 2
         style.perRow = 30

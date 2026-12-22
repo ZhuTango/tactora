@@ -63,8 +63,7 @@ final class CandidatePanel: NSPanel {
         level = .init(rawValue: max(NSWindow.Level.popUpMenu.rawValue, min(NSWindow.Level.screenSaver.rawValue, clientLevel + 1)))
         let page = state.page == 0 && state.isLastPage ? "" :
             (useEnglish ? "Page \(state.page + 1)" : "第 \(state.page + 1) 页")
-        let hint = feedback?.hint ?? (mode == .ai
-            ? (useEnglish ? "⌥1 Correct     ⌥2 Polish     ⌥3 Translate" : "⌥1 纠错     ⌥2 润色     ⌥3 翻译") : "")
+        let hint = feedback?.hint ?? (mode == .ai ? appearance.aiShortcuts.hint(english: useEnglish) : "")
         var preview: String?
         var isError = false
         if case .preview(let text) = feedback { preview = text }

@@ -58,6 +58,14 @@ private final class IMESettingsStore: NSObject, ObservableObject {
         installed = Set(IMEDownload.allCases.filter(\.isInstalled))
     }
 
+    func saveAppearance(_ preferences: IMEAppearance) {
+        IMEPreferences.appearance = preferences
+        appearance = IMEPreferences.appearance
+        if appearance != preferences.normalized {
+            error = imeText("无法保存输入法设置，请检查磁盘空间和权限。", "Could not save preferences. Check disk space and permissions.")
+        }
+    }
+
     func refresh() {
         preferencesChanged()
         installedBuild = IMEInstaller.build(at: IMEInstaller.destination)
@@ -268,8 +276,27 @@ struct IMESettingsView: View {
                 Text(providerLabel).font(.callout)
                     .foregroundStyle(provider == .missing && store.mode == .ai ? Color.orange : Color.secondary)
             }
-            Text(imeText("AI 模式下，按 ⌥1 纠错、⌥2 润色、⌥3 译为英文。仅处理高亮候选，空格或回车确认，Esc 取消。",
-                         "In AI mode, use ⌥1 to correct, ⌥2 to polish or ⌥3 to translate the highlighted candidate into English. Space or Return accepts, Esc cancels."))
+            HStack(spacing: 14) {
+                Picker(imeText("AI 快捷键", "AI shortcuts"), selection: Binding(
+                    get: { store.appearance.aiShortcuts },
+                    set: { choice in
+                        var preferences = store.appearance
+                        preferences.aiShortcuts = choice
+                        store.saveAppearance(preferences)
+                    }
+                )) {
+                    ForEach(IMEAIShortcuts.allCases, id: \.self) { choice in
+                        Text(choice == .off ? imeText("关闭", "Off") : choice.labels.joined(separator: "  /  ")).tag(choice)
+                    }
+                }
+                .fixedSize().accessibilityIdentifier("ime.aiShortcuts")
+                let keys = store.appearance.aiShortcuts
+                if keys != .off {
+                    Text(keys.hint(english: AppLanguage.english)).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Text(imeText("仅在 AI 模式组词时处理高亮候选。空格或回车确认，Esc 取消。⌃ 是 Control，⇧ 是 Shift，⌥ 是 Option。",
+                         "Shortcuts apply only while composing in AI mode. Space or Return accepts, Esc cancels. ⌃ Control, ⇧ Shift, ⌥ Option."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Text("Qwen2.5 0.5B").fontWeight(.medium)
@@ -332,13 +359,8 @@ struct IMESettingsView: View {
                     modeButton(.ai, "sparkles", "AI", imeText("万象拼音 · 按需改写", "Wanxiang · rewrites on demand"))
                 }
                 group {
-                    IMEAppearanceSettings(style: Binding(get: { store.appearance }, set: { newStyle in
-                        IMEPreferences.appearance = newStyle
-                        store.appearance = IMEPreferences.appearance
-                        if store.appearance != newStyle.normalized {
-                            store.error = imeText("无法保存候选窗设置，请检查磁盘空间和权限。", "Could not save preferences. Check disk space and permissions.")
-                        }
-                    }), mode: store.mode)
+                    IMEAppearanceSettings(style: Binding(get: { store.appearance }, set: { store.saveAppearance($0) }),
+                                          mode: store.mode)
                 }
                 HStack {
                     let spelling = store.flypy ? "nihc" : "nihao"

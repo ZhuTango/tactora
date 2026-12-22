@@ -111,7 +111,32 @@ enum IMESpacing: String, CaseIterable, Codable {
     case compact, regular, spacious
 }
 
+enum IMEAIShortcuts: String, Codable, CaseIterable {
+    case controlLetters, optionLetters, controlDigits, off
+
+    var labels: [String] {
+        switch self {
+        case .controlLetters: return ["⌃⇧J", "⌃⇧R", "⌃⇧Y"]
+        case .optionLetters: return ["⌥⇧J", "⌥⇧R", "⌥⇧Y"]
+        case .controlDigits: return ["⌃⇧1", "⌃⇧2", "⌃⇧3"]
+        case .off: return []
+        }
+    }
+
+    func hint(english: Bool) -> String {
+        let names = english ? ["Correct", "Polish", "Translate"] : ["纠错", "润色", "英译"]
+        return zip(labels, names).map { "\($0) \($1)" }.joined(separator: "     ")
+    }
+}
+
 struct IMEAppearance: Codable, Equatable {
+    // Decode preferences written before AI shortcut selection was introduced.
+    private var shortcutSelection: IMEAIShortcuts?
+    var aiShortcuts: IMEAIShortcuts {
+        get { shortcutSelection ?? .controlLetters }
+        set { shortcutSelection = newValue == .controlLetters ? nil : newValue }
+    }
+
     var skin = IMESkin.system
     var pageSize = 5
     var perRow = 5

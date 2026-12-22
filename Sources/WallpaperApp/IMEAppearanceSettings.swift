@@ -40,8 +40,7 @@ private struct IMEPreview: NSViewRepresentable {
         let samples = ["长离", "常理", "厂里", "昌黎", "常例", "常礼", "长立", "场里", "长利"]
         return view.render(words: Array(samples.prefix(style.pageSize)), highlighted: min(selection, style.pageSize - 1),
                            header: header, page: imeText("第 1 页", "Page 1"),
-                           hint: mode == .ai ? imeText("⌥1 纠错     ⌥2 润色     ⌥3 翻译",
-                                                     "⌥1 Correct     ⌥2 Polish     ⌥3 Translate") : "",
+                           hint: mode == .ai ? style.aiShortcuts.hint(english: AppLanguage.english) : "",
                            style: style, available: NSSize(width: width, height: 600))
     }
 }
@@ -50,6 +49,12 @@ struct IMEAppearanceSettings: View {
     @Binding var style: IMEAppearance
     let mode: IMEMode
     @State private var highlighted = 0
+
+    private var defaultLayout: IMEAppearance {
+        var layout = IMEAppearance()
+        layout.aiShortcuts = style.aiShortcuts
+        return layout
+    }
 
     private func skinButton(_ skin: IMESkin) -> some View {
         let palette = IMEPalette(skin)
@@ -124,8 +129,8 @@ struct IMEAppearanceSettings: View {
                 Text(imeText("点选预览中的候选词可切换高亮", "Click a sample word to preview selection"))
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                Button(imeText("恢复默认", "Reset")) { style = IMEAppearance(); highlighted = 0 }
-                    .disabled(style == IMEAppearance() && highlighted == 0)
+                Button(imeText("恢复默认", "Reset")) { style = defaultLayout; highlighted = 0 }
+                    .disabled(style == defaultLayout && highlighted == 0)
                     .accessibilityIdentifier("ime.resetAppearance")
             }
             HStack(spacing: 10) { ForEach(IMESkin.allCases, id: \.self) { skinButton($0) } }
