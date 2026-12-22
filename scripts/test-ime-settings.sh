@@ -5,8 +5,8 @@ mkdir -p .build
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -D IME_TESTS -parse-as-library \
-    Sources/ToolCore/{IMEPreferences,IMEModel}.swift \
-    Sources/WallpaperApp/{AppLanguage,ActivityBench,IMEInstaller,IMESettingsView}.swift \
+    Sources/ToolCore/{IMEPreferences,IMEModel,IMECandidateView}.swift \
+    Sources/WallpaperApp/{AppLanguage,ActivityBench,IMEInstaller,IMEAppearanceSettings,IMESettingsView}.swift \
     scripts/IMESettingsChecks.swift -o .build/ime-settings-checks
 for language in zh-Hans en; do
     mkdir -p "$tmp/$language"

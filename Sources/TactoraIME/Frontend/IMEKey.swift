@@ -3,12 +3,12 @@ import Carbon.HIToolbox
 
 enum IMEKey: Equatable {
     case pass, finishAndPass, escape, commitRaw, acceptAI, wait
-    case send(Int), select(Int), rewrite(IMEAIAction)
+    case send(Int), select(Int), moveRow(forward: Bool), rewrite(IMEAIAction)
 
     // Option-key events may carry a symbol instead of a digit. Identify the physical
     // keys, and keep other shortcuts (including Option + arrows) available to the app.
     static func resolve(code: Int, text: String, flags: NSEvent.ModifierFlags, composing: Bool,
-                        ai: Bool, waiting: Bool, previewing: Bool) -> Self {
+                        ai: Bool, waiting: Bool, previewing: Bool, appearance: IMEAppearance) -> Self {
         let modifiers = flags.intersection([.command, .control, .option, .shift])
         if ai && composing && modifiers == .option {
             switch code {
@@ -35,8 +35,19 @@ enum IMEKey: Equatable {
             case kVK_PageDown: return .send(0xff56)
             default: break
             }
-            if text == "-" { return .send(0xff55) }
-            if text == "=" { return .send(0xff56) }
+            if appearance.anglePaging {
+                let previous = text == "<" || (modifiers == .shift && code == kVK_ANSI_Comma)
+                let next = text == ">" || (modifiers == .shift && code == kVK_ANSI_Period)
+                if previous || next { return waiting || previewing ? .wait : .moveRow(forward: next) }
+            }
+            if appearance.equalsPaging {
+                if text == "-" { return .send(0xff55) }
+                if text == "=" { return .send(0xff56) }
+            }
+            if appearance.commaPaging && modifiers.isEmpty {
+                if text == "," { return .send(0xff55) }
+                if text == "." { return .send(0xff56) }
+            }
             if let index = Int(text), (1...9).contains(index) { return .select(index - 1) }
         }
         guard text.utf8.count == 1, let ascii = text.utf8.first, (33...126).contains(ascii) else {

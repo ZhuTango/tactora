@@ -81,9 +81,9 @@ import Carbon.HIToolbox
         func focused() -> Bool {
             app.isActive && window.isKeyWindow && window.firstResponder === editor
         }
-        func send(_ text: String, _ key: Int) throws {
+        func send(_ text: String, _ key: Int, flags: NSEvent.ModifierFlags = []) throws {
             guard focused(), currentID() == targetID,
-                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                                timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: window.windowNumber, context: nil,
                                                characters: text, charactersIgnoringModifiers: text,
@@ -126,6 +126,21 @@ import Carbon.HIToolbox
             try send("n", kVK_ANSI_N)
             try send("i", kVK_ANSI_I)
             guard editor.hasMarkedText() else { throw Failure.failed("No marked text before selection") }
+            // Opt-in for the 8-candidate, 4-per-row configuration with < > enabled.
+            if CommandLine.arguments.contains("--rows") {
+                for (key, code) in [(">", kVK_ANSI_Period), ("<", kVK_ANSI_Comma)] {
+                    try send(key, code, flags: .shift)
+                    guard editor.hasMarkedText() else { throw Failure.failed("Row navigation ended composition") }
+                }
+                try send("8", kVK_ANSI_8)
+                guard wait({ !editor.hasMarkedText() && editor.string.range(of: #"^\p{Han}+$"#, options: .regularExpression) != nil })
+                else { throw Failure.failed("Candidate 8 did not commit Chinese") }
+                print("PASS: shifted punctuation preserved composition, number 8 inserted Chinese")
+                editor.string = ""
+                try send("n", kVK_ANSI_N)
+                try send("i", kVK_ANSI_I)
+                try send(">", kVK_ANSI_Period, flags: .shift)
+            }
             try send(" ", kVK_Space)
             guard wait({ !editor.hasMarkedText() && editor.string.range(of: #"\p{Han}"#, options: .regularExpression) != nil }) else {
                 throw Failure.failed("Space did not insert a Chinese candidate")

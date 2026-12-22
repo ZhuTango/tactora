@@ -10,6 +10,8 @@ app="$host/Contents/Helpers/TactoraIME.app"
 resources="$app/Contents/Resources"
 frameworks="$app/Contents/Frameworks"
 mkdir -p "$app/Contents/MacOS" "$resources/Rime" "$frameworks"
+cp Resources/InputMethod/Changli.png "$resources/"
+cp Resources/InputMethod/Changli.png "$host/Contents/Resources/"
 cp Resources/InputMethod/Info.plist "$app/Contents/Info.plist"
 for key in CFBundleShortVersionString CFBundleVersion; do
     value=$(plutil -extract "$key" raw -o - "$host/Contents/Info.plist")

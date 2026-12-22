@@ -15,6 +15,8 @@ static inline int TRInitialize(const char *shared, const char *user) {
     traits.log_dir = "";
     traits.modules = modules;
     RimeApi *api = rime_get_api();
+    if (!RIME_API_AVAILABLE(api, highlight_candidate) ||
+        !RIME_API_AVAILABLE(api, candidate_list_from_index)) return 0;
     api->setup(&traits);
     api->initialize(&traits);
     return api->find_module("octagram") != NULL;

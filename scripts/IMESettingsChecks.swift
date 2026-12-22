@@ -85,13 +85,65 @@ struct IMESettingsChecks {
             precondition(IMEPreferences.flypy == (layout == 1))
             precondition(IMEPreferences.mode == .ai)
         }
+        let defaults = IMEAppearance()
+        precondition(IMEPreferences.appearance == defaults)
+        precondition(IMECandidateView.portrait != nil)
+        click(203, 298)
+        precondition(IMEPreferences.appearance.skin == .changli)
+        var style = IMEPreferences.appearance
+        style.pageSize = 8
+        style.perRow = 4
+        IMEPreferences.appearance = style
+        settle()
+        guard let preview = descendants(host).compactMap({ $0 as? IMECandidateView }).first else {
+            preconditionFailure("No candidate preview")
+        }
+        precondition(preview.candidateRows == [[0,1,2,3], [4,5,6,7]])
+        precondition(preview.subviews.allSatisfy { preview.bounds.contains($0.frame) })
+        precondition(IMEPreferences.mode == .ai && IMEPreferences.appearance == style)
+        let view = IMECandidateView()
+        for skin in IMESkin.allCases {
+            for perRow in [1, 3, 9] {
+                var test = style
+                test.pageSize = 9
+                test.perRow = perRow
+                test.skin = skin
+                test.fontSize = 26
+                test.spacing = .spacious
+                let size = view.render(words: ["长离","常理","厂里","昌黎","常例","常礼","长立","场里",String(repeating: "词", count: 128)],
+                                       highlighted: 8, header: "轻量 · 雾凇拼音", page: "第 2 页",
+                                       style: test, available: NSSize(width: 374, height: 600))
+                precondition(size.width <= 374 && size.height <= 600)
+                precondition(view.candidateRows.flatMap { $0 } == Array(0..<9))
+                precondition(view.candidateRows.allSatisfy { $0.count <= perRow })
+                precondition(view.subviews.allSatisfy { view.bounds.contains($0.frame) })
+            }
+        }
+        print("PASS: selected Changli, live 8/4 preview, all skins wrap long phrases on narrow screens")
         if let output = ProcessInfo.processInfo.environment["IME_PREVIEW"] {
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
+            let panel = preview.bitmapImageRepForCachingDisplay(in: preview.bounds)!
+            preview.cacheDisplay(in: preview.bounds, to: panel)
+            let sample = AppLanguage.english ? "changli-en.png" : "changli-zh.png"
+            try panel.representation(using: .png, properties: [:])!
+                .write(to: URL(fileURLWithPath: output).appendingPathComponent(sample))
             let name = AppLanguage.english ? "ime-en.png" : "ime-zh.png"
             try bitmap.representation(using: .png, properties: [:])!
                 .write(to: URL(fileURLWithPath: output).appendingPathComponent(name))
         }
+        click(680, 247)
+        precondition(IMEPreferences.appearance == defaults)
+        style.fontSize = 500
+        style.pageSize = 2
+        style.perRow = 30
+        IMEPreferences.appearance = style
+        let clamped = IMEPreferences.appearance
+        precondition(clamped.pageSize == 3 && clamped.perRow == 3 && clamped.fontSize == 26)
+        try Data("malformed".utf8).write(to: IMEPreferences.root.appendingPathComponent("appearance.json"))
+        precondition(IMEPreferences.appearance == defaults)
+        IMEPreferences.appearance = defaults
+        settle()
         click(110, 165)
         precondition(IMEPreferences.mode == .light)
         precondition(!IMEAIModel.isInstalled && !IMEModel.isInstalled && IMEPreferences.ollamaModel.isEmpty)

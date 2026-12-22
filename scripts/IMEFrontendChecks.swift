@@ -64,7 +64,8 @@ private final class TestInput: NSObject, IMKTextInput {
             NSApp.windows.compactMap { $0 as? CandidatePanel }.first(where: { $0.isVisible })
         }
         func visibleCandidates() -> [NSButton] {
-            visiblePanel()?.contentView?.subviews.compactMap { $0 as? NSButton } ?? []
+            let buttons = visiblePanel()?.contentView?.subviews.compactMap { $0 as? NSButton } ?? []
+            return buttons.sorted { $0.tag < $1.tag }
         }
         func wait(timeout: TimeInterval = 3, for predicate: () -> Bool) {
             let limit = Date().addingTimeInterval(timeout)
@@ -133,6 +134,98 @@ private final class TestInput: NSObject, IMKTextInput {
         check("你好")
         send(",")
         check("，")
+
+        // Exercise the actual panel and the marked client together. Rime learns
+        // from each selection, so take the expected word from each fresh menu.
+        func nextRow() { send(">", code: kVK_ANSI_Period, flags: .shift) }
+        func previousRow() { send("<", code: kVK_ANSI_Comma, flags: .shift) }
+        func acceptCandidate(_ index: Int) {
+            let word = visibleCandidates()[index].toolTip!
+            space()
+            check(word)
+        }
+        type("ni")
+        let single = visibleCandidates().map(\.toolTip)
+        precondition(visiblePanel()?.candidateRows == [[0, 1, 2, 3, 4]])
+        nextRow()
+        precondition(visibleCandidates().map(\.toolTip) != single)
+        previousRow()
+        precondition(visibleCandidates().map(\.toolTip) == single)
+        send("", code: kVK_RightArrow)
+        var layout = IMEAppearance()
+        layout.pageSize = 8
+        layout.perRow = 3
+        layout.commaPaging = true
+        IMEPreferences.appearance = layout
+        let grid = [[0, 1, 2], [3, 4, 5], [6, 7]]
+        wait { visiblePanel()?.candidateRows == grid }
+        let buttons = visibleCandidates()
+        precondition(buttons.map(\.tag) == Array(0..<8))
+        precondition(buttons.map(\.toolTip).prefix(5).elementsEqual(single))
+        let actualRows = Dictionary(grouping: buttons, by: { $0.frame.minY })
+        precondition(actualRows.keys.sorted().map { actualRows[$0]!.map(\.tag) } == grid)
+        precondition(!sender.marked.isEmpty && sender.committed.isEmpty)
+        nextRow()
+        acceptCandidate(4) // Kept the same column after changing layout mid-composition.
+        type("ni")
+        send("", code: kVK_RightArrow)
+        send("", code: kVK_RightArrow)
+        send(">")
+        nextRow()
+        acceptCandidate(7) // The final row is one candidate shorter.
+        type("ni")
+        let pageOne = visibleCandidates().map(\.toolTip)
+        send("", code: kVK_RightArrow)
+        nextRow()
+        nextRow()
+        nextRow()
+        let pageTwo = visibleCandidates().map(\.toolTip)
+        precondition(pageOne != pageTwo && pageTwo.count >= 2)
+        send(",", code: kVK_ANSI_Comma)
+        precondition(visibleCandidates().map(\.toolTip) == pageOne)
+        send(".", code: kVK_ANSI_Period)
+        precondition(visibleCandidates().map(\.toolTip) == pageTwo)
+        send("", code: kVK_PageUp)
+        precondition(visibleCandidates().map(\.toolTip) == pageOne)
+        send("", code: kVK_PageDown)
+        precondition(visibleCandidates().map(\.toolTip) == pageTwo)
+        acceptCandidate(1)
+        type("ni")
+        let backTo = visibleCandidates().map(\.toolTip)
+        send("=")
+        send(",", code: kVK_ANSI_Comma, flags: .shift) // Physical shortcut, unshifted text.
+        precondition(visibleCandidates().map(\.toolTip) == backTo)
+        acceptCandidate(6)
+        type("ni")
+        let eighth = visibleCandidates()[7].toolTip!
+        send("8", code: kVK_ANSI_8)
+        check(eighth)
+        type("ni")
+        let seventh = visibleCandidates()[6]
+        let clickedWord = seventh.toolTip!
+        seventh.performClick(nil)
+        check(clickedWord)
+        // Unmodified punctuation keeps working outside a composition.
+        send(",", code: kVK_ANSI_Comma)
+        check("，")
+        nextRow()
+        check("》")
+        layout.anglePaging = false
+        layout.commaPaging = false
+        layout.equalsPaging = false
+        for character in "<>,.-=".utf8 {
+            let key = IMEKey.resolve(code: 0, text: String(UnicodeScalar(character)), flags: [],
+                                     composing: true, ai: false, waiting: false, previewing: false,
+                                     appearance: layout)
+            precondition(key == .send(Int(character)))
+        }
+        type("ni")
+        IMEPreferences.appearance = IMEAppearance()
+        wait { visiblePanel()?.candidateRows == [[0, 1, 2, 3, 4]] }
+        escape()
+        check("")
+        print("PASS: adjustable grid, row and page navigation, punctuation, number keys and clicks")
+
         type("zhongguo")
         IMEPreferences.mode = .smart
         waitForMode(.smart)
@@ -146,12 +239,20 @@ private final class TestInput: NSObject, IMKTextInput {
         type("nihao")
         waitForMode(.ai)
         send("¡", code: kVK_ANSI_1, flags: .option)
+        nextRow() // AI work and its preview must survive an accidental row command.
         space()
         precondition(sender.committed.isEmpty)
         waitForPreview()
         precondition(sender.committed.isEmpty)
+        previousRow()
+        let preview = previewText()
+        precondition(preview != nil)
+        IMEPreferences.appearance = layout
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        precondition(previewText() == preview && !sender.marked.isEmpty)
         space()
         check("AI-correct-你好")
+        IMEPreferences.appearance = IMEAppearance()
         type("nihao")
         send("™", code: kVK_ANSI_2, flags: .option)
         waitForPreview()

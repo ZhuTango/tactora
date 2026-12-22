@@ -67,7 +67,10 @@ final class IMEComposition: NSObject {
 
     private var engine: RimeSession?
     private var panel: CandidatePanel?
-    private var mode = IMEPreferences.mode
+    private var mode = IMEMode.light
+    private var appearance = IMEAppearance()
+    private var flypy = false
+    private var model = ""
     private var active = false
     private var marked = false
     private var feedback: IMEFeedback?
@@ -91,8 +94,13 @@ final class IMEComposition: NSObject {
     }
 
     private func applyPreferences() {
-        cancelRequest()
-        mode = IMEPreferences.mode
+        let newMode = IMEPreferences.mode, newFlypy = IMEPreferences.flypy, newModel = IMEPreferences.ollamaModel
+        if mode != newMode || flypy != newFlypy || model != newModel { cancelRequest() }
+        mode = newMode
+        flypy = newFlypy
+        model = newModel
+        appearance = IMEPreferences.appearance
+        engine?.pageSize = appearance.pageSize
         engine?.switchMode(mode)
     }
 
@@ -131,7 +139,7 @@ final class IMEComposition: NSObject {
     func handle(_ event: NSEvent, client input: IMKTextInput) -> Bool {
         guard event.type == .keyDown, RimeSession.isReady else { return false }
         if !active { activate() }
-        if engine == nil { engine = RimeSession() }
+        if engine == nil { engine = RimeSession(pageSize: appearance.pageSize) }
         guard let engine else { return false }
         let preview: String? = {
             if case let .preview(value) = feedback { return value }
@@ -139,7 +147,7 @@ final class IMEComposition: NSObject {
         }()
         let key = IMEKey.resolve(code: Int(event.keyCode), text: event.characters ?? "",
                                  flags: event.modifierFlags, composing: marked, ai: mode == .ai,
-                                 waiting: request != nil, previewing: preview != nil)
+                                 waiting: request != nil, previewing: preview != nil, appearance: appearance)
         switch key {
         case .pass: return false
         case .finishAndPass: finish(); return false
@@ -158,6 +166,9 @@ final class IMEComposition: NSObject {
         case .select(let index):
             select(index)
             return true
+        case .moveRow(let forward):
+            cancelRequest()
+            moveRow(forward: forward, engine: engine, input: input)
         case .rewrite(let action):
             if !event.isARepeat { rewrite(action, client: input) }
             return true
@@ -172,6 +183,27 @@ final class IMEComposition: NSObject {
         }
         render(input)
         return true
+    }
+
+    private func moveRow(forward: Bool, engine: RimeSession, input: IMKTextInput) {
+        let rows = panel?.candidateRows ?? []
+        let cursor = engine.snapshot.highlighted
+        guard let row = rows.firstIndex(where: { $0.contains(cursor) }),
+              let column = rows[row].firstIndex(of: cursor) else { return }
+        let next = row + (forward ? 1 : -1)
+        let target: [Int]?
+        if rows.indices.contains(next) {
+            target = rows[next]
+        } else {
+            guard engine.process(forward ? 0xff56 : 0xff55) else { return }
+            // Each page wraps independently when a candidate is wide. Use
+            // the destination's actual layout rather than an assumed stride.
+            present(engine.snapshot, to: input)
+            target = forward ? panel?.candidateRows.first : panel?.candidateRows.last
+        }
+        if let target, !target.isEmpty {
+            engine.highlight(target[min(column, target.count - 1)])
+        }
     }
 
     private func select(_ index: Int) {
@@ -214,7 +246,8 @@ final class IMEComposition: NSObject {
         let panel = panel ?? CandidatePanel()
         self.panel = panel
         panel.onSelect = { [weak self] in self?.select($0) }
-        panel.display(snapshot, mode: mode, feedback: feedback, caret: caret, clientLevel: Int(input.windowLevel()))
+        panel.display(snapshot, mode: mode, feedback: feedback, caret: caret, clientLevel: Int(input.windowLevel()),
+                      appearance: appearance)
     }
 
     private func cancelRequest() {
@@ -236,7 +269,7 @@ final class IMEComposition: NSObject {
         }
         feedback = .pending
         present(state, to: input)
-        let model = IMEPreferences.ollamaModel
+        let model = self.model
         // No surrounding text, clipboard access or implicit requests on ordinary keys.
         let rewrite = rewriteText
         request = Task { @MainActor [weak self] in

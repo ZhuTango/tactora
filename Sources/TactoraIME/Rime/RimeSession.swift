@@ -20,6 +20,7 @@ final class RimeSession {
     private var pending: String?
     private(set) var schema = ""
     private(set) var error: String?
+    var pageSize: Int
 
     static func prepare(completion: @escaping () -> Void) {
         guard !prepared else { completion(); return }
@@ -43,7 +44,8 @@ final class RimeSession {
         completion()
     }
 
-    init() {
+    init(pageSize: Int = IMEPreferences.appearance.pageSize) {
+        self.pageSize = pageSize
         guard Self.isReady else { error = "输入引擎未就绪"; return }
         id = api.create_session()
         switchMode(IMEPreferences.mode)
@@ -77,12 +79,28 @@ final class RimeSession {
     func process(_ key: Int) -> Bool {
         applyPending()
         guard id != 0, error == nil, let value = Int32(exactly: key) else { return false }
+        if key == 0xff55 || key == 0xff56 {
+            let state = snapshot
+            let forward = key == 0xff56
+            guard !state.candidates.isEmpty, forward ? !state.isLastPage : state.page > 0 else { return false }
+            // Keep the same slot on the adjacent page. Rime clamps to the
+            // last candidate if the final page is short.
+            let page = state.page + (forward ? 1 : -1)
+            return api.highlight_candidate(id, page * pageSize + state.highlighted) != 0
+        }
         return api.process_key(id, value, 0) != 0
     }
 
     func select(_ indexOnPage: Int) -> Bool {
-        guard id != 0, indexOnPage >= 0, indexOnPage < 5 else { return false }
-        return api.select_candidate_on_current_page(id, indexOnPage) != 0
+        let state = snapshot
+        guard state.candidates.indices.contains(indexOnPage) else { return false }
+        return api.select_candidate(id, state.page * pageSize + indexOnPage) != 0
+    }
+
+    func highlight(_ indexOnPage: Int) {
+        let state = snapshot
+        guard state.candidates.indices.contains(indexOnPage) else { return }
+        _ = api.highlight_candidate(id, state.page * pageSize + indexOnPage)
     }
 
     func clear() {
@@ -108,14 +126,29 @@ final class RimeSession {
         if let input = api.get_input(id) { state.raw = String(cString: input) }
         if let preedit = context.composition.preedit { state.preedit = String(cString: preedit) }
         if let preview = context.commit_text_preview { state.commitPreview = String(cString: preview) }
-        if let items = menu.candidates {
+        guard menu.num_candidates > 0 else { return state }
+        // The bundled schemas are immutable. Project the actual Rime cursor
+        // onto the user's page grid, including when resizing mid-composition.
+        let cursor = Int(menu.page_no) * Int(menu.page_size) + Int(menu.highlighted_candidate_index)
+        state.page = cursor / pageSize
+        state.highlighted = cursor % pageSize
+        if Int(menu.page_size) == pageSize, let items = menu.candidates {
             for i in 0..<Int(menu.num_candidates) {
                 if let text = items[i].text { state.candidates.append(String(cString: text)) }
             }
+            state.isLastPage = menu.is_last_page != 0
+        } else {
+            var iterator = RimeCandidateListIterator()
+            guard api.candidate_list_from_index(id, &iterator, Int32(state.page * pageSize)) != 0 else { return state }
+            defer { api.candidate_list_end(&iterator) }
+            while api.candidate_list_next(&iterator) != 0 {
+                if state.candidates.count == pageSize {
+                    state.isLastPage = false
+                    break
+                }
+                if let text = iterator.candidate.text { state.candidates.append(String(cString: text)) }
+            }
         }
-        state.page = Int(menu.page_no)
-        state.highlighted = Int(menu.highlighted_candidate_index)
-        state.isLastPage = menu.is_last_page != 0
         return state
     }
 }

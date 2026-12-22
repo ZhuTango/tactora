@@ -102,3 +102,51 @@ extension IMEPreferences {
         notify()
     }
 }
+
+enum IMESkin: String, CaseIterable, Codable {
+    case system, changli, bamboo, ocean, sakura, twilight
+}
+
+enum IMESpacing: String, CaseIterable, Codable {
+    case compact, regular, spacious
+}
+
+struct IMEAppearance: Codable, Equatable {
+    var skin = IMESkin.system
+    var pageSize = 5
+    var perRow = 5
+    var fontSize = 17
+    var spacing = IMESpacing.regular
+    var showNumbers = true
+    var showHeader = true
+    var showPortrait = true
+    var anglePaging = true
+    var commaPaging = false
+    var equalsPaging = true
+
+    var normalized: Self {
+        var style = self
+        style.pageSize = min(9, max(3, pageSize))
+        style.perRow = min(style.pageSize, max(1, perRow))
+        style.fontSize = min(26, max(13, fontSize))
+        return style
+    }
+}
+
+extension IMEPreferences {
+    // Save the page geometry and its keyboard mapping atomically. The input
+    // method reads this once when activated and again on a change notification.
+    static var appearance: IMEAppearance {
+        get {
+            let data = Data(read("appearance.json").utf8)
+            return (try? JSONDecoder().decode(IMEAppearance.self, from: data))?.normalized ?? IMEAppearance()
+        }
+        set {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            if let data = try? encoder.encode(newValue.normalized) {
+                write("appearance.json", String(decoding: data, as: UTF8.self))
+            }
+        }
+    }
+}

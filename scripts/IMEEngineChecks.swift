@@ -33,6 +33,51 @@ import Darwin
             precondition(engine.takeCommit() == nil)
         }
 
+        func checkPages() {
+            // Walk the same composition at every page size. Compare with the
+            // native five-item schema, including short final pages in reverse.
+            func pages(size: Int) -> [String] {
+                engine.pageSize = size
+                var all: [String] = []
+                var page = 0
+                repeat {
+                    let state = engine.snapshot
+                    precondition(state.page == page && state.highlighted == 0)
+                    precondition(!state.candidates.isEmpty && state.candidates.count <= size)
+                    precondition(state.isLastPage || state.candidates.count == size)
+                    all += state.candidates
+                    if state.isLastPage { break }
+                    precondition(engine.process(0xff56))
+                    page += 1
+                } while true
+                precondition(!engine.process(0xff56) && !engine.select(engine.snapshot.candidates.count))
+                while page > 0 {
+                    precondition(engine.process(0xff55))
+                    page -= 1
+                    precondition(engine.snapshot.candidates == Array(all[(page * size)..<((page + 1) * size)]))
+                }
+                precondition(!engine.process(0xff55))
+                return all
+            }
+            type("ni")
+            let native = pages(size: 5)
+            precondition(native.count >= 18)
+            for size in 3...9 { precondition(pages(size: size) == native) }
+            engine.highlight(8)
+            precondition(engine.process(0xff56) && engine.snapshot.commitPreview == native[17])
+            engine.pageSize = 4
+            precondition(engine.snapshot.page == 4 && engine.snapshot.highlighted == 1)
+            precondition(engine.process(0x20) && engine.takeCommit() == native[17])
+            engine.pageSize = 9
+            for index in 0..<9 {
+                type("ni")
+                precondition(engine.process(0xff56))
+                let expected = engine.snapshot.candidates[index]
+                precondition(engine.select(index) && engine.takeCommit() == expected)
+            }
+            engine.pageSize = 5
+        }
+
         for mode in IMEMode.allCases {
             IMEPreferences.mode = mode
             IMEPreferences.flypy = false
@@ -43,6 +88,7 @@ import Darwin
             check("nihao", "你好")
             check("github", "GitHub")
             check("jintianxiawukaihui", "今天下午开会")
+            checkPages()
             type("zhongguo")
             let composing = engine.snapshot
             IMEPreferences.flypy = true

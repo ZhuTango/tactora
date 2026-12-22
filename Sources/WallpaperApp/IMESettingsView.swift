@@ -4,7 +4,7 @@ import FoundationModels
 #endif
 
 @MainActor
-private func imeText(_ zh: String, _ en: String) -> String { AppLanguage.english ? en : zh }
+func imeText(_ zh: String, _ en: String) -> String { AppLanguage.english ? en : zh }
 
 private enum IMEDownload: CaseIterable {
     case wanxiang, qwen
@@ -31,6 +31,7 @@ private final class IMESettingsStore: NSObject, ObservableObject {
     static let shared = IMESettingsStore()
 
     @Published var mode = IMEPreferences.mode
+    @Published var appearance = IMEPreferences.appearance
     @Published var flypy = IMEPreferences.flypy
     @Published var fallback = IMEPreferences.ollamaModel
     @Published var models = [String]()
@@ -51,6 +52,7 @@ private final class IMESettingsStore: NSObject, ObservableObject {
 
     @objc private func preferencesChanged() {
         mode = IMEPreferences.mode
+        appearance = IMEPreferences.appearance
         flypy = IMEPreferences.flypy
         fallback = IMEPreferences.ollamaModel
         installed = Set(IMEDownload.allCases.filter(\.isInstalled))
@@ -329,8 +331,15 @@ struct IMESettingsView: View {
                     modeButton(.smart, "text.alignleft", imeText("智能", "Smart"), imeText("万象拼音 · 整句选词", "Wanxiang · full sentences"))
                     modeButton(.ai, "sparkles", "AI", imeText("万象拼音 · 按需改写", "Wanxiang · rewrites on demand"))
                 }
-                model
-                ai
+                group {
+                    IMEAppearanceSettings(style: Binding(get: { store.appearance }, set: { newStyle in
+                        IMEPreferences.appearance = newStyle
+                        store.appearance = IMEPreferences.appearance
+                        if store.appearance != newStyle.normalized {
+                            store.error = imeText("无法保存候选窗设置，请检查磁盘空间和权限。", "Could not save preferences. Check disk space and permissions.")
+                        }
+                    }), mode: store.mode)
+                }
                 HStack {
                     let spelling = store.flypy ? "nihc" : "nihao"
                     TextField(imeText("切换到方寸输入法，试打 \(spelling)", "Switch to Tactora and try \(spelling)"), text: $sample)
@@ -340,9 +349,11 @@ struct IMESettingsView: View {
                     Button(imeText("清空", "Clear")) { sample = "" }
                         .disabled(sample.isEmpty)
                 }
-                Text(imeText("空格选词，回车输入原文，方向键选词，− / = 翻页，大写锁定输入英文。",
-                             "Space selects a candidate, Return inserts raw text, arrows select, − and = change pages. Caps Lock types English."))
+                Text(imeText("空格选词，回车输入原文，方向键选词，Page Up / Down 翻页，大写锁定输入英文。",
+                             "Space selects a candidate, Return inserts raw text, arrows select, Page Up and Page Down change pages. Caps Lock types English."))
                     .font(.callout).foregroundStyle(.secondary)
+                model
+                ai
             }.padding(.horizontal, 24).padding(.vertical, 18)
         }
         .onAppear { store.refresh() }
