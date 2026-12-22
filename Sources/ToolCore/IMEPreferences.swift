@@ -107,6 +107,10 @@ enum IMESkin: String, CaseIterable, Codable {
     case system, changli, bamboo, ocean, sakura, twilight
 }
 
+enum IMEChangli: String, CaseIterable {
+    case portrait, studio, flame, moon, snow
+}
+
 enum IMESpacing: String, CaseIterable, Codable {
     case compact, regular, spacious
 }
@@ -135,6 +139,14 @@ struct IMEAppearance: Codable, Equatable {
     var aiShortcuts: IMEAIShortcuts {
         get { shortcutSelection ?? .controlLetters }
         set { shortcutSelection = newValue == .controlLetters ? nil : newValue }
+    }
+
+    // Older builds have no artwork choice. Unknown choices must not reset
+    // pagination, font size or keyboard shortcuts when switching versions.
+    private var changliSelection: String?
+    var changli: IMEChangli {
+        get { changliSelection.flatMap(IMEChangli.init(rawValue:)) ?? .flame }
+        set { changliSelection = newValue == .flame ? nil : newValue.rawValue }
     }
 
     var skin = IMESkin.system

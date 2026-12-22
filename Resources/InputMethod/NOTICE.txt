@@ -41,3 +41,12 @@ The offline completion tool is only used for an explicitly requested rewrite.
 Optional Qwen2.5-0.5B-Instruct weights from the Ollama registry (Apache 2.0).
 https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct
 https://ollama.com/library/qwen2.5:0.5b
+
+输入法主题插画 / Input method artwork
+The bundled wallpapers are AI-generated illustrations. The three Changli
+illustrations are unofficial fan art based on Wuthering Waves. The character,
+name and official artwork belong to their respective rights holders.
+Tactora is an independent project, unaffiliated with KURO GAMES.
+On request the settings app can fetch two original images directly from
+https://mc.kurogames.com/ for local display. They are not included in this
+distribution. No candidate text or input history is sent to this site.

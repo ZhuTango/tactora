@@ -5,10 +5,13 @@ mkdir -p .build
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -D IME_TESTS -parse-as-library \
-    Sources/ToolCore/{IMEPreferences,IMEModel,IMECandidateView}.swift \
-    Sources/WallpaperApp/{AppLanguage,ActivityBench,IMEInstaller,IMEAppearanceSettings,IMESettingsView}.swift \
+    Sources/ToolCore/{IMEPreferences,IMEModel,IMEArtwork,IMECandidateView}.swift \
+    Sources/WallpaperApp/{AppLanguage,ActivityBench,IMEInstaller,IMEOfficialArtwork,IMEAppearanceSettings,IMESettingsView}.swift \
     scripts/IMESettingsChecks.swift -o .build/ime-settings-checks
 for language in zh-Hans en; do
-    mkdir -p "$tmp/$language"
+    mkdir -p "$tmp/$language/Artwork"
+    if [[ -n "${IME_OFFICIAL_ART_DIR:-}" ]]; then
+        cp "$IME_OFFICIAL_ART_DIR"/changli-{498d3608,72d264b6}.png "$tmp/$language/Artwork/"
+    fi
     TACTORA_IME_ROOT="$tmp/$language" .build/ime-settings-checks -appLanguage "$language"
 done

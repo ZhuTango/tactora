@@ -143,6 +143,7 @@ struct IMESettingsView: View {
     }
 
     @ObservedObject private var store = IMESettingsStore.shared
+    @State private var inputOptions = false
     @State private var sample = ""
     @State private var editingPhrases = false
 
@@ -329,54 +330,92 @@ struct IMESettingsView: View {
         }
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 13) {
-                HStack {
-                    Text(imeText("方寸输入法", "Tactora Input Method")).font(.system(size: 22, weight: .semibold))
-                    Label(imeText("本机处理", "On this Mac"), systemImage: "lock.shield")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(imeText("自定义短语…", "Custom Phrases…")) { editingPhrases = true }
-                        .accessibilityIdentifier("ime.phrases")
-                        .sheet(isPresented: $editingPhrases) { IMEPhraseEditor() }
-                    Picker(imeText("输入方案", "Layout"), selection: Binding(get: { store.flypy }, set: {
-                        IMEPreferences.flypy = $0
-                        store.flypy = IMEPreferences.flypy
-                        if store.flypy != $0 { store.error = imeText("无法保存输入方案。", "Could not save the layout.") }
-                    })) {
-                        Text(imeText("全拼", "Full Pinyin")).tag(false)
-                        Text(imeText("小鹤双拼", "Flypy")).tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden().frame(width: 180)
-                    .accessibilityIdentifier("ime.layout")
-                }
-                setup
-                HStack(spacing: 12) {
-                    modeButton(.light, "leaf", imeText("轻量", "Light"), imeText("雾凇拼音 · 日常输入", "Rime Ice · everyday typing"))
-                    modeButton(.smart, "text.alignleft", imeText("智能", "Smart"), imeText("万象拼音 · 整句选词", "Wanxiang · full sentences"))
-                    modeButton(.ai, "sparkles", "AI", imeText("万象拼音 · 按需改写", "Wanxiang · rewrites on demand"))
-                }
-                group {
-                    IMEAppearanceSettings(style: Binding(get: { store.appearance }, set: { store.saveAppearance($0) }),
-                                          mode: store.mode)
-                }
-                HStack {
-                    let spelling = store.flypy ? "nihc" : "nihao"
-                    TextField(imeText("切换到方寸输入法，试打 \(spelling)", "Switch to Tactora and try \(spelling)"), text: $sample)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.large)
-                        .accessibilityIdentifier("ime.sample")
-                    Button(imeText("清空", "Clear")) { sample = "" }
-                        .disabled(sample.isEmpty)
-                }
-                Text(imeText("空格选词，回车输入原文，方向键选词，Page Up / Down 翻页，大写锁定输入英文。",
-                             "Space selects a candidate, Return inserts raw text, arrows select, Page Up and Page Down change pages. Caps Lock types English."))
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text(imeText("方寸输入法", "Tactora Input")).font(.system(size: 20, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            if store.enabled {
+                Label(imeText("已启用", "Enabled"), systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(.green)
+            }
+            Spacer()
+            if !inputOptions && (store.installedBuild == nil || store.installedBuild != IMEInstaller.build(at: IMEInstaller.embedded)) {
+                Button(store.installedBuild == nil ? imeText("安装输入法", "Install") :
+                        imeText("更新输入法", "Update")) { store.install() }
+                    .disabled(store.installing).buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("ime.quickInstall")
+            } else if !inputOptions && !store.enabled {
+                Button(imeText("启用输入法", "Enable")) { store.enable() }
+                    .disabled(store.installing).accessibilityIdentifier("ime.quickEnable")
+            }
+            if store.installing { ProgressView().controlSize(.small) }
+            Button(imeText("自定义短语…", "Phrases…")) { editingPhrases = true }
+                .accessibilityIdentifier("ime.phrases")
+                .sheet(isPresented: $editingPhrases) { IMEPhraseEditor() }
+            Picker(imeText("设置", "Settings"), selection: $inputOptions) {
+                Text(imeText("主题与排版", "Appearance")).tag(false)
+                Text(imeText("输入与模型", "Input & AI")).tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(width: 214)
+            .accessibilityIdentifier("ime.section")
+        }
+    }
+
+    private var input: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            setup
+            HStack {
+                Label(imeText("本机处理", "On this Mac"), systemImage: "lock.shield")
                     .font(.callout).foregroundStyle(.secondary)
-                model
-                ai
-            }.padding(.horizontal, 24).padding(.vertical, 18)
+                Spacer()
+                Picker(imeText("输入方案", "Layout"), selection: Binding(get: { store.flypy }, set: {
+                    IMEPreferences.flypy = $0
+                    store.flypy = IMEPreferences.flypy
+                    if store.flypy != $0 { store.error = imeText("无法保存输入方案。", "Could not save the layout.") }
+                })) {
+                    Text(imeText("全拼", "Full Pinyin")).tag(false)
+                    Text(imeText("小鹤双拼", "Flypy")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 264)
+                .accessibilityIdentifier("ime.layout")
+            }
+            HStack(spacing: 12) {
+                modeButton(.light, "leaf", imeText("轻量", "Light"), imeText("雾凇拼音 · 日常输入", "Rime Ice · everyday typing"))
+                modeButton(.smart, "text.alignleft", imeText("智能", "Smart"), imeText("万象拼音 · 整句选词", "Wanxiang · full sentences"))
+                modeButton(.ai, "sparkles", "AI", imeText("万象拼音 · 按需改写", "Wanxiang · rewrites on demand"))
+            }
+            model
+            ai
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header.padding(.horizontal, 24).padding(.top, 16)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 13) {
+                    if inputOptions {
+                        input
+                    } else {
+                        IMEAppearanceSettings(style: Binding(get: { store.appearance }, set: { store.saveAppearance($0) }),
+                                              mode: store.mode)
+                    }
+                    Divider()
+                    HStack {
+                        let spelling = store.flypy ? "nihc" : "nihao"
+                        TextField(imeText("切换到方寸输入法，试打 \(spelling)", "Switch to Tactora and try \(spelling)"), text: $sample)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.large)
+                            .accessibilityIdentifier("ime.sample")
+                        Button(imeText("清空", "Clear")) { sample = "" }
+                            .disabled(sample.isEmpty)
+                    }
+                    Text(imeText("空格选词，回车输入原文，方向键选词，Page Up / Down 翻页，大写锁定输入英文。",
+                                 "Space selects a candidate, Return inserts raw text, arrows select, Page Up and Page Down change pages. Caps Lock types English."))
+                        .font(.callout).foregroundStyle(.secondary)
+                }.padding(.horizontal, 24).padding(.bottom, 20)
+            }
+            .id(inputOptions)
         }
         .onAppear { store.refresh() }
         .onDisappear { sample = "" }

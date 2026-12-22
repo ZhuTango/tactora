@@ -71,13 +71,67 @@ struct IMESettingsChecks {
             }
             settle()
         }
-        precondition(IMEPreferences.mode == .light && !IMEPreferences.flypy)
-        click(360, 165)
-        precondition(IMEPreferences.mode == .smart)
-        click(600, 165)
-        precondition(IMEPreferences.mode == .ai)
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-        let picker = descendants(host).compactMap { $0 as? NSSegmentedControl }.first!
+        func snap(_ name: String, target: NSView = host) throws {
+            guard let output = ProcessInfo.processInfo.environment["IME_PREVIEW"] else { return }
+            let bitmap = target.bitmapImageRepForCachingDisplay(in: target.bounds)!
+            target.cacheDisplay(in: target.bounds, to: bitmap)
+            let suffix = AppLanguage.english ? "-en.png" : "-zh.png"
+            try bitmap.representation(using: .png, properties: [:])!
+                .write(to: URL(fileURLWithPath: output).appendingPathComponent(name + suffix))
+        }
+        func section(_ input: Bool) {
+            let control = descendants(host).compactMap { $0 as? NSSegmentedControl }
+                .first { ["主题与排版", "Appearance"].contains($0.label(forSegment: 0) ?? "") }!
+            control.selectedSegment = input ? 1 : 0
+            control.sendAction(control.action!, to: control.target)
+            settle()
+        }
+        func previewView() -> IMECandidateView {
+            guard let preview = descendants(host).compactMap({ $0 as? IMECandidateView }).first else {
+                preconditionFailure("No candidate preview")
+            }
+            return preview
+        }
+        let defaults = IMEAppearance()
+        precondition(IMEPreferences.mode == .light && !IMEPreferences.flypy)
+        precondition(IMEPreferences.appearance == defaults)
+        let oldConfig = #"{"anglePaging":true,"commaPaging":true,"equalsPaging":true,"fontSize":13,"pageSize":9,"perRow":9,"showHeader":true,"showNumbers":true,"showPortrait":true,"skin":"changli","spacing":"compact"}"#
+        var compact = try JSONDecoder().decode(IMEAppearance.self, from: Data(oldConfig.utf8))
+        precondition(compact.changli == .flame && compact.aiShortcuts == .controlLetters)
+        IMEPreferences.appearance = compact
+        settle()
+        try snap("gallery")
+        click(AppLanguage.english ? 670 : 636, 354)
+        precondition(!IMEPreferences.appearance.showPortrait)
+        click(AppLanguage.english ? 670 : 636, 354)
+        precondition(IMEPreferences.appearance.showPortrait)
+        precondition(previewView().candidateRows == [Array(0..<9)])
+        if ProcessInfo.processInfo.environment["IME_OFFICIAL_ART_DIR"] != nil {
+            compact.changli = .portrait
+            IMEPreferences.appearance = compact
+            settle()
+            try snap("official")
+        }
+        window.appearance = NSAppearance(named: .aqua)
+        host.layer?.backgroundColor = NSColor(calibratedWhite: 0.96, alpha: 1).cgColor
+        compact.skin = .bamboo
+        IMEPreferences.appearance = compact
+        settle()
+        try snap("light")
+        window.appearance = NSAppearance(named: .darkAqua)
+        host.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 1).cgColor
+        IMEPreferences.appearance = defaults
+        settle()
+        try snap("system")
+        section(true)
+        try snap("input")
+        click(360, 195)
+        precondition(IMEPreferences.mode == .smart)
+        click(600, 195)
+        precondition(IMEPreferences.mode == .ai)
+        let picker = descendants(host).compactMap { $0 as? NSSegmentedControl }
+            .first { ["全拼", "Full Pinyin"].contains($0.label(forSegment: 0) ?? "") }!
         for layout in [1, 0] {
             picker.selectedSegment = layout
             picker.sendAction(picker.action!, to: picker.target)
@@ -85,11 +139,26 @@ struct IMESettingsChecks {
             precondition(IMEPreferences.flypy == (layout == 1))
             precondition(IMEPreferences.mode == .ai)
         }
-        let defaults = IMEAppearance()
+        section(false)
         precondition(IMEPreferences.appearance == defaults)
-        precondition(IMECandidateView.portrait != nil)
-        click(203, 298)
+        click(203, 266)
         precondition(IMEPreferences.appearance.skin == .changli)
+        let choices: [IMEChangli] = ProcessInfo.processInfo.environment["IME_OFFICIAL_ART_DIR"] == nil
+            ? [.flame, .moon, .snow] : [.portrait, .studio, .flame, .moon, .snow]
+        for (index, choice) in choices.enumerated() {
+            click(70 + CGFloat(index * 56), 190)
+            precondition(IMEPreferences.appearance.changli == choice, "Artwork switch failed: \(choice)")
+        }
+        click(70 + CGFloat(choices.firstIndex(of: .flame)! * 56), 190)
+        precondition(IMEPreferences.appearance.changli == .flame)
+        click(715, 78)
+        settle()
+        guard let viewer = window.attachedSheet else { preconditionFailure("Artwork viewer did not open") }
+        try snap("expanded", target: viewer.contentView!)
+        click(viewer.contentView!.bounds.width - 57, viewer.contentView!.bounds.height - 40, in: viewer)
+        settle()
+        precondition(window.attachedSheet == nil)
+        print("PASS: selected each illustration, opened and closed the full-size viewer")
         var style = IMEPreferences.appearance
         style.pageSize = 8
         style.perRow = 4
@@ -120,18 +189,9 @@ struct IMESettingsChecks {
             }
         }
         print("PASS: selected Changli, live 8/4 preview, all skins wrap long phrases on narrow screens")
-        if let output = ProcessInfo.processInfo.environment["IME_PREVIEW"] {
-            let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let panel = preview.bitmapImageRepForCachingDisplay(in: preview.bounds)!
-            preview.cacheDisplay(in: preview.bounds, to: panel)
-            let sample = AppLanguage.english ? "changli-en.png" : "changli-zh.png"
-            try panel.representation(using: .png, properties: [:])!
-                .write(to: URL(fileURLWithPath: output).appendingPathComponent(sample))
-            let name = AppLanguage.english ? "ime-en.png" : "ime-zh.png"
-            try bitmap.representation(using: .png, properties: [:])!
-                .write(to: URL(fileURLWithPath: output).appendingPathComponent(name))
-        }
+        try snap("ime")
+        try snap("changli", target: preview)
+        section(true)
         let shortcutPicker = descendants(host).compactMap { $0 as? NSPopUpButton }
             .first { $0.itemTitles.contains("⌃⇧J  /  ⌃⇧R  /  ⌃⇧Y") }
         if let picker = shortcutPicker {
@@ -147,8 +207,9 @@ struct IMESettingsChecks {
             IMEPreferences.appearance = style
             settle()
         }
-        precondition(!preview.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("⌃⇧") })
-        click(680, 247)
+        section(false)
+        precondition(!previewView().subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("⌃⇧") })
+        click(725, 355)
         var reset = defaults
         reset.aiShortcuts = .off
         precondition(IMEPreferences.appearance == reset)
@@ -163,13 +224,14 @@ struct IMESettingsChecks {
         precondition(IMEPreferences.appearance == defaults)
         IMEPreferences.appearance = defaults
         settle()
-        click(110, 165)
+        section(true)
+        click(110, 195)
         precondition(IMEPreferences.mode == .light)
         precondition(!IMEAIModel.isInstalled && !IMEModel.isInstalled && IMEPreferences.ollamaModel.isEmpty)
         print("PASS: \(AppLanguage.english ? "English" : "Chinese") UI switches modes and layouts in isolated preferences")
         let entries = "fc=方寸\nfc=方寸输入法"
         try IMEPreferences.savePhrases(entries)
-        click(520, 31)
+        click(476, 28)
         settle()
         guard let sheet = window.attachedSheet, let content = sheet.contentView,
               let editor = descendants(content).compactMap({ $0 as? NSTextView }).first else {

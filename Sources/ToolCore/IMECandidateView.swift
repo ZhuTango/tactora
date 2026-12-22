@@ -1,82 +1,113 @@
 import AppKit
 
-struct IMEPalette {
-    let background, end, text, secondary, highlight, selected: NSColor
+private final class IMECandidateButton: NSButton {
+    var palette = IMEPalette(.system)
+    var skin = IMESkin.system
+    var selected = false
+    private var hover = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
 
-    init(_ skin: IMESkin) {
-        func rgb(_ value: Int) -> NSColor {
-            NSColor(srgbRed: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
-                    blue: CGFloat(value & 255) / 255, alpha: 1)
-        }
-        let colors: (Int, Int, Int, Int, Int, Int)
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hover = true }
+    override func mouseExited(with event: NSEvent) { hover = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius: CGFloat
         switch skin {
-        case .system:
-            background = .windowBackgroundColor
-            end = .windowBackgroundColor
-            text = .labelColor
-            secondary = .secondaryLabelColor
-            highlight = .controlAccentColor
-            selected = .alternateSelectedControlTextColor
-            return
-        case .changli: colors = (0x24161e, 0x511b26, 0xfff3e6, 0xffca89, 0xb72f32, 0xfff9e8)
-        case .bamboo: colors = (0xeef6ec, 0xdceee3, 0x123a32, 0x396853, 0x126555, 0xffffff)
-        case .ocean: colors = (0xf3f9ff, 0xdceaff, 0x162f55, 0x395f8a, 0x1e5fbf, 0xffffff)
-        case .sakura: colors = (0xfff6f5, 0xffe8ef, 0x552738, 0x8c455e, 0xa8325b, 0xffffff)
-        case .twilight: colors = (0x181b30, 0x32294d, 0xf3efff, 0xc1b5ef, 0xb7a0ff, 0x1d1239)
+        case .changli: radius = 6
+        case .bamboo: radius = 4
+        case .ocean, .sakura: radius = bounds.height / 2
+        case .twilight: radius = 10
+        case .system: radius = 7
         }
-        background = rgb(colors.0)
-        end = rgb(colors.1)
-        text = rgb(colors.2)
-        secondary = rgb(colors.3)
-        highlight = rgb(colors.4)
-        selected = rgb(colors.5)
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        if selected {
+            let light = palette.highlight.blended(withFraction: 0.12, of: .white) ?? palette.highlight
+            NSGradient(starting: light, ending: palette.highlight)?.draw(in: shape, angle: 65)
+            if skin == .changli || skin == .twilight {
+                palette.accent.withAlphaComponent(0.78).setStroke()
+                shape.lineWidth = 1
+                shape.stroke()
+            }
+        }
+        if hover || isHighlighted {
+            (selected ? palette.selected : palette.text).withAlphaComponent(isHighlighted ? 0.18 : 0.09).setFill()
+            shape.fill()
+        }
+        let size = attributedTitle.size()
+        let inset = max(4, floor((bounds.width - size.width) / 2))
+        attributedTitle.draw(with: NSRect(x: inset, y: floor((bounds.height - size.height) / 2),
+                                          width: bounds.width - 2 * inset, height: ceil(size.height) + 1),
+                             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
 
-private final class IMECandidateButton: NSButton {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-/// Used by both the input method and the preferences preview. Row indexes
-/// reflect actual wrapping, including narrow displays and long candidates.
+/// The input method and settings share the same layout, hit targets and drawing.
 final class IMECandidateView: NSView {
     override var isFlipped: Bool { true }
     var onSelect: ((Int) -> Void)?
     private(set) var candidateRows: [[Int]] = []
     private var palette = IMEPalette(.system)
-    private var portraitWidth: CGFloat = 0
-    static let portrait: NSImage? = {
-        #if IME_TESTS
-        return NSImage(contentsOfFile: "Resources/InputMethod/Changli.png")
-        #else
-        return Bundle.main.url(forResource: "Changli", withExtension: "png").flatMap(NSImage.init(contentsOf:))
-        #endif
-    }()
+    private var artwork = IMEArtwork(.system, .flame)
+    private var artWidth: CGFloat = 0
+    private var showHeader = true
+    private var titleEnd: CGFloat = 0
 
     override func draw(_ dirtyRect: NSRect) {
-        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 13, yRadius: 13)
         outline.addClip()
-        let fadeEnd = max(1, bounds.width - portraitWidth - 24)
+        let edge = bounds.width - artWidth
         NSGradient(starting: palette.background, ending: palette.end)?.draw(
-            from: .zero, to: NSPoint(x: fadeEnd, y: 0), options: .drawsAfterEndingLocation)
-        if portraitWidth > 0, let image = Self.portrait {
-            let side = min(portraitWidth + 24, max(80, bounds.height * 1.16))
-            let region = NSRect(x: bounds.maxX - side, y: floor((bounds.height - side) / 2),
-                                width: side, height: side)
-            image.draw(in: region, from: .zero, operation: .sourceOver, fraction: 1,
-                       respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+            from: .zero, to: NSPoint(x: edge - artWidth * 0.35, y: 0), options: .drawsAfterEndingLocation)
+        if artWidth > 0 {
+            let width = artWidth * 1.35
+            let height = min(bounds.height, width * 0.88)
+            let rect = NSRect(x: bounds.width - width, y: floor((bounds.height - height) / 2),
+                              width: width, height: height)
+            artwork.draw(in: rect, placement: .panel)
             let clear = palette.end.withAlphaComponent(0)
-            NSGradient(starting: palette.end, ending: clear)?.draw(in: NSRect(
-                x: region.minX, y: region.minY, width: side * 0.36, height: side), angle: 0)
-            if bounds.height > side {
-                for (y, start, end) in [(region.minY, palette.end, clear), (region.maxY - 0.22 * side, clear, palette.end)] {
-                    NSGradient(starting: start, ending: end)?.draw(in: NSRect(
-                        x: region.minX, y: y, width: side, height: side * 0.22), angle: 90)
+            // An opaque stop under the last candidate keeps even long words readable.
+            NSGradient(colors: [palette.end, palette.end.withAlphaComponent(0.96), clear],
+                       atLocations: [0, 0.47, 1], colorSpace: .sRGB)?.draw(
+                in: NSRect(x: rect.minX - 1, y: rect.minY, width: width * 0.51, height: height), angle: 0)
+            if height < bounds.height {
+                for (y, start, end) in [(rect.minY, palette.end, clear), (rect.maxY - height * 0.23, clear, palette.end)] {
+                    NSGradient(starting: start, ending: end)?.draw(
+                        in: NSRect(x: rect.minX, y: y, width: width, height: height * 0.23), angle: 90)
                 }
             }
         }
-        palette.secondary.withAlphaComponent(0.32).setStroke()
-        outline.lineWidth = 1.5
+        if showHeader && artwork.skin != .system && edge > 200 {
+            if artWidth > 0 {
+                artwork.drawDetail(in: NSRect(x: titleEnd, y: 4, width: edge - 72 - titleEnd, height: 20),
+                                   color: palette.accent)
+            }
+            let rule = NSBezierPath()
+            rule.move(to: NSPoint(x: 14, y: 27.5))
+            rule.line(to: NSPoint(x: edge - 13, y: 27.5))
+            palette.secondary.withAlphaComponent(0.21).setStroke()
+            rule.lineWidth = 0.65
+            rule.stroke()
+            if artwork.skin == .twilight || artwork.skin == .changli {
+                let jewel = NSBezierPath()
+                for (i, point) in [NSPoint(x: edge - 15, y: 25), NSPoint(x: edge - 11, y: 27.5),
+                                   NSPoint(x: edge - 15, y: 30), NSPoint(x: edge - 19, y: 27.5)].enumerated() {
+                    if i == 0 { jewel.move(to: point) } else { jewel.line(to: point) }
+                }
+                palette.accent.setFill()
+                jewel.fill()
+            }
+        }
+        palette.secondary.withAlphaComponent(0.38).setStroke()
+        outline.lineWidth = 1.2
         outline.stroke()
     }
 
@@ -91,18 +122,21 @@ final class IMECandidateView: NSView {
     func render(words: [String], highlighted: Int, header: String, page: String, hint: String = "",
                 isError: Bool = false, preview: String? = nil, style: IMEAppearance, available: NSSize) -> NSSize {
         clear()
-        palette = IMEPalette(style.skin)
+        palette = IMEPalette(style.skin, style.changli)
+        artwork = IMEArtwork(style.skin, style.changli)
         let font = CGFloat(style.fontSize)
         let spacing: CGFloat = style.spacing == .regular ? 0 : (style.spacing == .compact ? -4 : 5)
         let margin: CGFloat = 8
         let rowHeight = font + 15 + spacing
         let gap: CGFloat = 3
-        let showHeader = style.showHeader || preview != nil
-        let showArt = style.skin == .changli && style.showPortrait && available.width > 290 && preview == nil
-        portraitWidth = showArt ? (words.count > style.perRow || !hint.isEmpty ? 108 : 82) : 0
-        let limit = max(60, min(760, available.width) - 2 * margin - portraitWidth)
+        showHeader = style.showHeader || preview != nil
+        let illustrated = style.skin != .system && style.showPortrait && available.width >= 310 && preview == nil
+        let maxWidth = min(780, available.width)
+        let preferred: CGFloat = !showHeader ? 80 : (words.count > style.perRow || !hint.isEmpty ? 164 : 134)
+        artWidth = illustrated ? min(preferred, floor(maxWidth * 0.30)) : 0
+        let limit = max(60, maxWidth - 2 * margin - artWidth)
         var width = min(limit, showHeader ? 186 : 80)
-        var y: CGFloat = showHeader ? 30 : margin
+        var y: CGFloat = showHeader ? 33 : margin
         let footer = NSTextField(wrappingLabelWithString: hint)
         footer.font = .systemFont(ofSize: 12)
         footer.textColor = isError ? palette.text : palette.secondary
@@ -136,15 +170,10 @@ final class IMECandidateView: NSView {
                 item.isBordered = false
                 item.bezelStyle = .regularSquare
                 item.setButtonType(.momentaryChange)
-                item.wantsLayer = true
-                item.layer?.cornerRadius = 7
-                if selected {
-                    item.layer?.backgroundColor = palette.highlight.cgColor
-                    if style.skin == .changli {
-                        item.layer?.borderColor = palette.secondary.cgColor
-                        item.layer?.borderWidth = 1
-                    }
-                }
+                item.palette = palette
+                item.skin = style.skin
+                item.selected = selected
+                item.setAccessibilityValue(selected ? 1 : 0)
                 let title = NSMutableAttributedString()
                 if style.showNumbers {
                     title.append(NSAttributedString(string: "\(offset + 1)  ", attributes: [
@@ -176,7 +205,8 @@ final class IMECandidateView: NSView {
         }
         if showHeader {
             let title = NSTextField(labelWithString: header)
-            title.font = .systemFont(ofSize: 12, weight: .medium)
+            title.font = .systemFont(ofSize: 11.5, weight: .regular)
+            titleEnd = ceil(title.intrinsicContentSize.width) + 28
             title.textColor = palette.secondary
             title.frame = NSRect(x: margin + 6, y: 7, width: max(1, width - 62), height: 18)
             title.lineBreakMode = .byTruncatingTail
@@ -185,8 +215,8 @@ final class IMECandidateView: NSView {
                 let index = NSTextField(labelWithString: page)
                 index.alignment = .right
                 index.textColor = palette.secondary
-                index.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-                index.frame = NSRect(x: margin + width - 60, y: 8, width: 55, height: 17)
+                index.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+                index.frame = NSRect(x: margin + width - 60, y: 7, width: 55, height: 17)
                 addSubview(index)
             }
         }
@@ -197,7 +227,7 @@ final class IMECandidateView: NSView {
             addSubview(footer)
             y += height + 7
         }
-        let size = NSSize(width: width + 2 * margin + portraitWidth, height: y + margin)
+        let size = NSSize(width: width + 2 * margin + artWidth, height: y + margin)
         setFrameSize(size)
         needsDisplay = true
         return size
