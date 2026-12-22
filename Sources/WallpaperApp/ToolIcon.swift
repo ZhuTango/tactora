@@ -172,6 +172,9 @@ enum ToolIcon {
     }
 
     func draw() {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: frame).addClip()
         if expanded {
             // The template alpha mask follows the menu bar's light or dark tint.
             let pill = frame.insetBy(dx: 1, dy: 0)
@@ -182,5 +185,80 @@ enum ToolIcon {
         let origin = NSPoint(x: floor(frame.midX - size.width / 2), y: floor(frame.midY - size.height / 2))
         if let image { image.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1) }
         else { attributedTitle.draw(at: origin) }
+    }
+}
+
+/// Keeps the grouped menu bar button and all attached popover anchors in sync.
+@MainActor final class StatusStrip {
+    private let segments: [StatusSegment]
+    private let autosaveName: String?
+    private let configure: (NSStatusBarButton) -> Void
+    private(set) var item: NSStatusItem!
+
+    init(segments: [StatusSegment], autosaveName: String? = nil,
+         configure: @escaping (NSStatusBarButton) -> Void = { _ in }) {
+        self.segments = segments
+        self.autosaveName = autosaveName
+        self.configure = configure
+        for segment in segments {
+            segment.onChange = { [weak self] in self?.refresh() }
+        }
+        install(width: contentWidth)
+        refresh()
+    }
+
+    private var contentWidth: CGFloat { segments.reduce(0) { $0 + $1.segmentWidth } }
+
+    private func install(width: CGFloat) {
+        item = NSStatusBar.system.statusItem(withLength: width)
+        if let autosaveName { item.autosaveName = NSStatusItem.AutosaveName(autosaveName) }
+        guard let host = item.button else { return }
+        // Only highlight the segment with an open menu or popover.
+        (host.cell as? NSButtonCell)?.highlightsBy = []
+        host.imageScaling = .scaleNone
+        configure(host)
+        for segment in segments { segment.host = host }
+    }
+
+    func remove() {
+        guard let item else { return }
+        NSStatusBar.system.removeStatusItem(item)
+        self.item = nil
+    }
+
+    func refresh() {
+        guard let current = item?.button else { return }
+        let width = contentWidth
+        if item.length != width {
+            // The closing segment triggers another refresh. Keep its popover
+            // attached to the same button and region until then.
+            guard !segments.contains(where: { $0.expanded }) else { return }
+            // AppKit widens a live button before the menu bar moves its origin.
+            // Reserve larger changes at their final size so the new text never
+            // paints over the next app. Small changes fit in the window inset.
+            let inset = max(0, ((current.window?.frame.width ?? 0) - current.bounds.width) / 2)
+            if width > item.length + inset && item.isVisible {
+                remove()
+                install(width: width)
+            } else {
+                item.length = width
+            }
+        }
+        guard let host = item.button else { return }
+        let visible = segments.filter { !$0.isHidden }
+        var x: CGFloat = 0
+        for segment in visible {
+            segment.frame = NSRect(x: x, y: 0, width: segment.segmentWidth, height: 22)
+            x += segment.segmentWidth
+        }
+        let image = NSImage(size: NSSize(width: width, height: 22))
+        image.lockFocus()
+        visible.forEach { $0.draw() }
+        image.unlockFocus()
+        image.isTemplate = true
+        host.image = image
+        host.setAccessibilityExpanded(visible.contains { $0.expanded })
+        host.toolTip = visible.map(\.toolTip).joined(separator: "\n")
+        host.setAccessibilityLabel(visible.map { String($0.toolTip.prefix { !$0.isNewline }) }.joined(separator: " · "))
     }
 }

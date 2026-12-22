@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash scripts/test-status-strip.sh
 source scripts/proxy-flags.sh
 stage=$(mktemp -d "$PWD/.build/proxy-ui.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT

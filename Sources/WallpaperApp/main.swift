@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var controller: WallpaperController!
-    private var statusItem: NSStatusItem!
+    private var statusStrip: StatusStrip!
     private let mainButton = StatusSegment()
     private let fanButton = StatusSegment()
     private let proxyButton = StatusSegment()
@@ -13,34 +13,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         [mainButton, calendarTool.statusButton, fanButton, activityWindow.statusButton, proxyButton]
     }
 
-    private func layoutStatus() {
-        guard let host = statusItem?.button else { return }
-        let width = segments.reduce(CGFloat.zero) { $0 + $1.segmentWidth }
-        if statusItem.length != width { statusItem.length = width }
-        let visible = segments.filter { !$0.isHidden }
-        var x: CGFloat = 0
-        for segment in visible {
-            segment.frame = NSRect(x: x, y: 0, width: segment.segmentWidth, height: 22)
-            x += segment.segmentWidth
-        }
-        let image = NSImage(size: NSSize(width: width, height: 22))
-        image.lockFocus()
-        visible.forEach { $0.draw() }
-        image.unlockFocus()
-        image.isTemplate = true
-        host.image = image
-        host.setAccessibilityExpanded(visible.contains { $0.expanded })
-        host.toolTip = visible.map(\.toolTip).joined(separator: "\n")
-        host.setAccessibilityLabel(visible.map { String($0.toolTip.prefix { !$0.isNewline }) }.joined(separator: " · "))
-    }
-
     @objc private func clickStatus() {
-        guard let host = statusItem.button else { return }
+        guard let host = statusStrip.item.button else { return }
         // macOS may synthesize a status-item action at the center of the
         // entire button. Resolve the pointer in screen coordinates instead.
         guard let window = host.window else { return }
         let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
-        let x = NSEvent.mouseLocation.x - bounds.midX + statusItem.length / 2
+        let x = NSEvent.mouseLocation.x - bounds.midX + statusStrip.item.length / 2
         let segment = segments.first { !$0.isHidden && x < $0.frame.maxX } ?? mainButton
         if segment !== calendarTool.statusButton { calendarTool.closeCalendar() }
         if segment !== activityWindow.statusButton { activityWindow.closeQuickPanel() }
@@ -49,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func openMainMenu() {
-        guard let host = statusItem.button else { return }
+        guard let host = statusStrip.item.button else { return }
         mainButton.expanded = true
         defer { mainButton.expanded = false }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: host.isFlipped ? host.bounds.height : 0), in: host)
@@ -209,26 +188,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenshots.onOCR = { [weak self] data in self?.ocr.recognizeScreenshot(data) }
         screenshots.refreshEnabled()
         controller.setFeatureEnabled(ToolFeature.wallpaper.isEnabled())
-        statusItem = NSStatusBar.system.statusItem(withLength: 28)
-        statusItem.autosaveName = "TactoraGroupedTools"
-        statusItem.button?.setAccessibilityLabel("方寸")
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(clickStatus)
-        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        // The entire strip is one native button. Only highlight a segment
-        // while its attached menu or popover is open.
-        (statusItem.button?.cell as? NSButtonCell)?.highlightsBy = []
-        statusItem.button?.imageScaling = .scaleNone
         mainButton.click = { [weak self] in self?.openMainMenu() }
         mainButton.image = ToolIcon.statusImage(awake: false)
         mainButton.segmentWidth = 28
         fanButton.click = { [weak self] in self?.showFanSettings() }
         menu.delegate = self
-        for segment in segments {
-            segment.host = statusItem.button
-            segment.onChange = { [weak self] in self?.layoutStatus() }
+        statusStrip = StatusStrip(segments: segments, autosaveName: "TactoraGroupedTools") { [weak self] host in
+            host.setAccessibilityLabel("方寸")
+            host.target = self
+            host.action = #selector(AppDelegate.clickStatus)
+            host.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        layoutStatus()
         controller.policy.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         controller.onChange = { [weak self] in self?.updateMenu() }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification) { $0.controller.policy.displayAsleep = true }
