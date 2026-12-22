@@ -2,7 +2,7 @@
 
 项目仓库：[ZhuTango/tactora](https://github.com/ZhuTango/tactora)。面向 macOS 的轻量工具合集，后续工具统一接入菜单栏与设置。
 
-原生 Swift / AppKit macOS 菜单栏工具，包含多屏桌面背景、剪贴板历史、窗口与应用切换、截图识字、文本处理和统一设置。当前版本 **1.42.1（本地开发构建 219）**，支持 macOS 13 及以上。
+原生 Swift / AppKit macOS 菜单栏工具，包含多屏桌面背景、剪贴板历史、窗口与应用切换、截图识字、文本处理和统一设置。当前版本 **1.42.2（本地开发构建 223）**，支持 macOS 13 及以上。
 
 正式安装包为 Apple Silicon（arm64），使用固定本地开发证书签名，**不是 Developer ID 签名且未经过 Apple 公证**。下载与已知问题见 [最新正式版下载与发布说明](https://github.com/ZhuTango/tactora/releases/latest)。
 
@@ -10,7 +10,9 @@
 
 在「设置 → 应用切换」的「输入法」列可为应用指定系统已启用的输入法，切到前台时自动应用；选择「不切换」即可取消。
 
-菜单栏点击方寸 →「检查更新…」可查看最新公开版本。有新版时点击「下载新版」，默认浏览器会下载安装包。
+本机已有新包时，直接点方寸菜单里的「立即升级到 X.Y.Z」。在线升级选择「检查更新…」→「立即升级」，方寸会自动从 GitHub 下载最新正式版。方寸确认包的 SHA-256、版本和签名后自动重启，无需手动退出或拖动应用。
+
+升级时，方寸会保留正在运行的代理内核、端口、节点和系统代理。新版接管后，升级助手才会退出。若安装包包含新版 Mihomo，下次正常重启内核时生效。普通退出仍会停止代理并恢复由方寸管理的系统设置。正在使用或恢复虚拟网卡（TUN）时会暂缓升级，现有连接不受影响。
 
 ## 发布管理
 
@@ -229,17 +231,19 @@ bash scripts/build.sh
 open 'dist/方寸.app'
 ```
 
-已安装到 `~/Applications/方寸.app` 后，在项目目录运行 `bash scripts/update.sh` 即可从当前源码更新。命令自动沿用已安装版的签名身份，核对主程序、键盘助手和风扇助手，再原位替换。原先正在运行的方寸会重新打开。
+本机已有 `~/Applications/方寸.app` 时，递增构建号后运行 `bash scripts/package-update.sh`，或传入已签名的 `.app` 路径。脚本将 ZIP 和 SHA-256 文件保存到 `dist/`，复验后将副本放到 `~/Library/Application Support/Tactora/Updates/`。在方寸菜单点击带版本号的「立即升级到」即可安装。无需上传开发包。
 
-已有签好的新版可以运行 `bash scripts/update.sh "/路径/方寸.app"`。加上 `--check`（放在路径之前）可只检查兼容性。签名不兼容或构建号降低时会停止更新。
+已支持应用内升级的方寸运行时，`bash scripts/update.sh` 也会走上述打包流程。若方寸已退出或正在从不支持交接的旧版迁移，脚本沿用原位替换流程，旧版的代理可能暂时中断。可运行 `bash scripts/update.sh --check "/路径/方寸.app"` 单独检查本机覆盖签名和构建号。
 
-构建脚本使用本机 Swift 编译器和固定证书签名。首次构建从 GitHub 下载固定版本的 Mihomo arm64 和 libyaml 源码，验证 SHA-256 后缓存在 `.build/`。后续构建复用已验证缓存。也可通过 `SIGNING_IDENTITY` 指定现有签名身份；首次签名迁移需要重新授权辅助功能，后续更新须复用同一证书。详见 [发布规则](RELEASING.md)。默认输出 `dist/方寸.app`；可用 `OUTPUT_APP` 指定输出路径。运行新版前先退出旧版。
+构建脚本使用本机 Swift 编译器和固定证书签名。首次构建从 GitHub 下载固定版本的 Mihomo arm64 和 libyaml 源码，验证 SHA-256 后缓存在 `.build/`。后续构建复用已验证缓存。也可通过 `SIGNING_IDENTITY` 指定现有签名身份；首次签名迁移需要重新授权辅助功能，后续更新须复用同一证书。详见 [发布规则](RELEASING.md)。默认输出 `dist/方寸.app`；可用 `OUTPUT_APP` 指定输出路径。
 
 ```sh
 OUTPUT_APP='.build/release/方寸.app' bash scripts/build.sh
 ```
 
 ## 验证
+
+运行 `bash scripts/test-update-package.sh` 验证安装包、签名和版本检查，运行 `bash scripts/test-update-feed.sh` 验证版本发现。后者加 `--live` 可实际下载最新正式包并核对摘要，验证完成后会清理下载文件。
 
 代理专项测试使用独立的临时目录、回环端口和模拟系统设置。地理数据库首次下载验证可显式加 `PROXY_TEST_GEO=1`。真实系统代理授权和接管须在不影响其他客户端的环境中单独确认。
 

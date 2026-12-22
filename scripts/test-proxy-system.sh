@@ -5,6 +5,6 @@ mkdir -p .build
 test_dir="$(mktemp -d .build/proxy-system.XXXXXX)"
 trap 'rm -rf "$test_dir"' EXIT
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O \
-    Sources/WallpaperApp/ProxySystem.swift scripts/ProxySystemChecks.swift -o "$test_dir/checks"
+    Sources/WallpaperApp/Proxy{UpdateLease,System}.swift scripts/ProxySystemChecks.swift -o "$test_dir/checks"
 cp "$test_dir/checks" "$test_dir/TactoraProxyGuard"
 "$test_dir/checks"

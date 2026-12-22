@@ -35,9 +35,11 @@ bash scripts/prepare-mihomo.sh
 cp .build/mihomo/mihomo "$APP/Contents/MacOS/mihomo"
 mkdir -p "$APP/Contents/Resources/Proxy"
 cp Resources/Proxy/*.txt "$APP/Contents/Resources/Proxy/"
-xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/WallpaperApp/ProxySystem.swift Sources/ProxyGuard/main.swift -o "$APP/Contents/MacOS/TactoraProxyGuard"
+xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/WallpaperApp/Proxy{System,UpdateLease}.swift Sources/ProxyGuard/main.swift -o "$APP/Contents/MacOS/TactoraProxyGuard"
+xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O \
+    Sources/WallpaperApp/{ProxyUpdateLease,UpdateTransaction,UpdatePackage}.swift Sources/Updater/main.swift -o "$APP/Contents/MacOS/TactoraUpdater"
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/ProxyRunner/main.swift -o "$APP/Contents/MacOS/TactoraProxyRunner"
-for tool in mihomo TactoraProxyGuard TactoraProxyRunner; do
+for tool in mihomo TactoraProxyGuard TactoraProxyRunner TactoraUpdater; do
     codesign --force --sign "$SIGNING_IDENTITY" --identifier "local.tango.macbglive.$tool" "$APP/Contents/MacOS/$tool"
 done
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O -whole-module-optimization "${proxy_flags[@]}" Sources/WallpaperCore/*.swift Sources/ToolCore/*.swift Sources/WallpaperApp/*.swift -o "$APP/Contents/MacOS/Tactora"

@@ -123,6 +123,20 @@ private enum ProxySystemChecks {
         precondition(!system.isEnabled)
         print("PASS: guard IPC propagates authorization errors and restores on normal stop")
 
+        var previous: ProxySystem? = ProxySystem(directory: dir, recoveryBackend: StubPreferences.init)
+        try previous!.enable(port: port)
+        let endpoint = previous!.updateEndpoint!
+        let keepAlive = try endpoint.openWriter(.guardProcess, in: dir)
+        previous = nil
+        precondition(system.isEnabled)
+        expect(.busy) { try system.recover() }
+        try system.resume(endpoint)
+        try keepAlive.close()
+        precondition(system.updateEndpoint == endpoint && system.isEnabled)
+        try system.disable()
+        precondition(!system.isEnabled)
+        print("PASS: update transfers the original system guard without restoring its journal until explicitly stopped")
+
         let client = Process()
         client.executableURL = Bundle.main.executableURL!
         client.arguments = ["crash", dir.path]

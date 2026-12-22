@@ -24,15 +24,24 @@ enum ProxySystemError: Int32, LocalizedError {
 final class ProxySystem {
     private let directory: URL
     private let recoveryBackend: () -> ProxyPreferences
-    private var child: Process?
-    private var writer: FileHandle?
+    private var child: ProxyWorker?
 
     init(directory: URL, recoveryBackend: @escaping () -> ProxyPreferences = MacProxyPreferences.init) {
         self.directory = directory
         self.recoveryBackend = recoveryBackend
     }
 
-    deinit { try? writer?.close() }
+    var updateEndpoint: ProxyUpdateLease.Endpoint? {
+        guard let child, child.isRunning else { return nil }
+        return child.endpoint
+    }
+
+    func resume(_ endpoint: ProxyUpdateLease.Endpoint?) throws {
+        guard child == nil, (endpoint != nil) == isEnabled else { throw ProxySystemError.journal }
+        if let endpoint {
+            child = try ProxyWorker(resuming: endpoint, role: .guardProcess, in: directory)
+        }
+    }
 
     // Keep ownership even if the user changes Wi-Fi / Ethernet mid-session.
     var isEnabled: Bool {
@@ -46,30 +55,27 @@ final class ProxySystem {
         let process = Process()
         process.executableURL = folder.appendingPathComponent("TactoraProxyGuard")
         process.arguments = [directory.path, String(port)]
-        let input = Pipe(), output = Pipe()
-        process.standardInput = input
+        let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { throw ProxySystemError.helper }
+        let worker: ProxyWorker
+        do { worker = try ProxyWorker(starting: process, role: .guardProcess, in: directory) }
+        catch { throw ProxySystemError.helper }
         let ready = try? output.fileHandleForReading.read(upToCount: 1)
         guard ready?.first == 1 else {
-            try? input.fileHandleForWriting.close()
-            process.waitUntilExit()
+            worker.stop()
             throw ProxySystemError(rawValue: process.terminationStatus) ?? .helper
         }
-        writer = input.fileHandleForWriting
-        child = process
+        child = worker
     }
 
     func disable() throws {
-        try? writer?.close()
-        writer = nil
         if let process = child {
-            process.waitUntilExit()
+            let result = process.stop()
+            guard !process.isRunning else { throw ProxySystemError.busy }
             child = nil
             // If restoration was explicitly denied, don't immediately prompt again.
-            if process.terminationReason == .exit,
-               let error = ProxySystemError(rawValue: process.terminationStatus) { throw error }
+            if let result, let error = ProxySystemError(rawValue: result) { throw error }
         }
         try recover()
     }

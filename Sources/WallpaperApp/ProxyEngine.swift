@@ -8,8 +8,7 @@ actor ProxyEngine {
     private let binaries: URL
     private let system: ProxySystem
     private let download: (@Sendable (URL) async throws -> Data)?
-    private var runner: Process?
-    private var input: FileHandle?
+    private var runner: ProxyWorker?
     private var secret = ""
     private var controller = 0
     private var port = 0
@@ -41,6 +40,9 @@ actor ProxyEngine {
     }
 
     func load() throws {
+        if runner == nil, ProxyWorker.hasReader(.runner, in: directory) {
+            throw ProxyProblem("代理正在由其他方寸进程管理，请稍后再试。")
+        }
         try system.recover()
         library = try ProxyLibrary.load(in: directory)
         loaded = true
@@ -370,7 +372,11 @@ actor ProxyEngine {
     }
 
     private func isReady() -> Bool {
-        guard runner?.isRunning == true, port != 0 else { return false }
+        runner?.isRunning == true && Self.responds(on: port)
+    }
+
+    private static func responds(on port: Int) -> Bool {
+        guard (1...65535).contains(port) else { return false }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -390,6 +396,49 @@ actor ProxyEngine {
         return send(fd, greeting, 3, 0) == 3 && recv(fd, &reply, 2, MSG_WAITALL) == 2 && reply == [5, 0]
     }
 
+    private func runtime() throws -> (port: Int, controller: Int, secret: String) {
+        let data = try Data(contentsOf: config)
+        guard let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let port = settings["mixed-port"] as? Int, (1...65535).contains(port),
+              let address = settings["external-controller"] as? String,
+              let controller = Int(address.split(separator: ":").last ?? ""),
+              (1...65535).contains(controller), address == "127.0.0.1:\(controller)",
+              let secret = settings["secret"] as? String, !secret.isEmpty else {
+            throw ProxyProblem("无法读取正在运行的代理配置。")
+        }
+        return (port, controller, secret)
+    }
+
+    func updateLease() async throws -> ProxyUpdateLease? {
+        if runner == nil && !system.isEnabled { return nil }
+        guard let runner, let api, (try runtime()) == (port, controller, secret),
+              (try await api.version()) == version, isReady(),
+              system.isEnabled == (system.updateEndpoint != nil) else {
+            throw ProxyProblem("代理暂时无法交接，请检查代理状态后重试。")
+        }
+        return ProxyUpdateLease(runner: runner.endpoint, guardProcess: system.updateEndpoint)
+    }
+
+    // Neither recover the guard's journal nor rewrite the running profile.
+    // If validation fails the updater still owns both pipes for rollback.
+    func resume(_ lease: ProxyUpdateLease, onExit: @escaping @Sendable () -> Void) async throws {
+        let saved = try ProxyLibrary.load(in: directory)
+        let runtime = try runtime()
+        let worker = try ProxyWorker(resuming: lease.runner, role: .runner, in: directory, onExit: onExit)
+        let client = ProxyAPI(port: runtime.controller, secret: runtime.secret)
+        let name = try await client.version()
+        guard runner == nil, saved.current != nil, worker.isRunning, Self.responds(on: runtime.port) else {
+            throw ProxyProblem("无法接管正在运行的代理。")
+        }
+        try system.resume(lease.guardProcess)
+        (port, controller, secret) = runtime
+        library = saved
+        runner = worker
+        version = name
+        api = client
+        loaded = true
+    }
+
     func start(onExit: @escaping @Sendable () -> Void) async throws {
         guard runner == nil, let current = library.current else { throw ProxyProblem("请先导入代理配置。") }
         try system.recover()
@@ -403,14 +452,10 @@ actor ProxyEngine {
             let process = Process()
             process.executableURL = binaries.appendingPathComponent("TactoraProxyRunner")
             process.arguments = [directory.path]
-            let pipe = Pipe()
-            process.standardInput = pipe
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             process.terminationHandler = { _ in onExit() }
-            try process.run()
-            runner = process
-            input = pipe.fileHandleForWriting
+            runner = try ProxyWorker(starting: process, role: .runner, in: directory)
             let client = ProxyAPI(port: controller, secret: secret)
             for _ in 0..<80 {
                 try Task.checkCancellation()
@@ -458,15 +503,13 @@ actor ProxyEngine {
     }
 
     private func closeRunner() {
-        try? input?.close()
-        input = nil
-        runner?.waitUntilExit()
+        runner?.stop()
         runner = nil
         api = nil
         version = ""
         port = 0
         controller = 0
         secret = ""
-        try? FileManager.default.removeItem(at: config)
+        if !ProxyWorker.hasReader(.runner, in: directory) { try? FileManager.default.removeItem(at: config) }
     }
 }

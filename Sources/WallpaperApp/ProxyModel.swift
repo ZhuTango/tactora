@@ -16,6 +16,8 @@ final class ProxyModel: ObservableObject {
     private var polling: Task<Void, Never>?
     private var updateTimer: Timer?
     private var quitting = false
+    private var updating = false
+    private var updateResume: ProxyUpdateLease?
     private var lastSnapshot: Date = .distantPast
     private var windowVisible = false
     private var quickVisible = false
@@ -73,9 +75,8 @@ final class ProxyModel: ObservableObject {
     }
 
     init(engine: ProxyEngine? = nil, defaults: UserDefaults = .standard) {
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Tactora/Proxy", isDirectory: true)
-        self.engine = engine ?? ProxyEngine(directory: folder, binaries: Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS"))
+        self.engine = engine ?? ProxyEngine(directory: ProxyUpdateLease.directory,
+                                             binaries: Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS"))
         self.defaults = defaults
         tun = ProxyTunController(defaults: defaults)
         usage = ProxyUsage(defaults: defaults)
@@ -132,9 +133,53 @@ final class ProxyModel: ObservableObject {
         return name + "…"
     }
 
-    func launch() {
+    func checkUpdateAvailability() throws {
+        guard !tun.requiresContinuousSession else {
+            throw ProxyProblem(AppLanguage.english
+                ? "TUN cannot stay connected during an update. Try again when TUN is off."
+                : "TUN 暂不支持持续连接升级。请在不使用 TUN 时重试。")
+        }
+        guard !busy, !quitting else {
+            throw ProxyProblem(AppLanguage.english ? "The proxy is busy. Please try again." : "代理正在处理其他操作，请稍后重试。")
+        }
+    }
+
+    func prepareForUpdate() async throws -> ProxyUpdateLease? {
+        try checkUpdateAvailability()
+        updating = true
+        busy = true
+        generation += 1
+        cancelTest()
+        usage.flush()
+        do { return try await engine.updateLease() }
+        catch { cancelUpdate(); throw error }
+    }
+
+    func cancelUpdate() {
+        guard updating else { return }
+        updating = false
+        busy = false
+    }
+
+    func waitForUpdateResume() async throws {
+        await action?.value
+        guard let lease = updateResume else { return }
+        guard running, try await engine.updateLease() == lease else {
+            throw ProxyProblem(error ?? (AppLanguage.english ? "Could not reconnect to the proxy." : "无法接管正在运行的代理。"))
+        }
+        updateResume = nil
+    }
+
+    func launch(resuming lease: ProxyUpdateLease? = nil, fromUpdate: Bool = false) {
+        updateResume = lease
         run { [self] in
+            if let lease {
+                try await engine.resume(lease, onExit: exitHandler())
+                return
+            }
             try await engine.load()
+            // A manually stopped core stays off even when auto-start is configured.
+            guard !fromUpdate else { return }
             let saved = await engine.library
             if saved.autoStart, saved.current != nil {
                 try await launchEngine()
@@ -153,7 +198,7 @@ final class ProxyModel: ObservableObject {
         }
         Task { [weak self] in
             await self?.action?.value
-            if self?.error == nil { self?.checkSubscriptions() }
+            if !fromUpdate && lease == nil && self?.error == nil { self?.checkSubscriptions() }
         }
         updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkSubscriptions() }
@@ -177,9 +222,13 @@ final class ProxyModel: ObservableObject {
     private var launchID = UUID()
 
     private func launchEngine() async throws {
+        try await engine.start(onExit: exitHandler())
+    }
+
+    private func exitHandler() -> @Sendable () -> Void {
         let id = UUID()
         launchID = id
-        try await engine.start { [weak self] in
+        return { [weak self] in
             Task { @MainActor in if self?.launchID == id { await self?.handleExit() } }
         }
     }

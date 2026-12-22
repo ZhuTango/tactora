@@ -41,7 +41,9 @@ for app in running {
     guard app.terminate() else { fail("请退出方寸后重试。") }
 }
 let deadline = Date().addingTimeInterval(12)
-while running.contains(where: { !$0.isTerminated }) {
+// NSRunningApplication can keep reporting a stale pid in a command-line
+// run loop after the GUI exits. Confirm that the process still exists.
+while running.contains(where: { kill($0.processIdentifier, 0) == 0 || errno != ESRCH }) {
     guard Date() < deadline else { fail("方寸尚未退出，请退出后重试。") }
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 }

@@ -9,6 +9,11 @@ if [[ $# -gt 1 || ! -d "$installed" || -L "$installed" ]]; then
     echo '需要已安装的 ~/Applications/方寸.app。用法：bash scripts/update.sh [--check] [新版.app]' >&2
     exit 1
 fi
+# A normal quit intentionally tears down proxy connections. Once the installed
+# app understands the handoff, leave the actual restart to its Update button.
+if [[ "$check_only" == 0 && -x "$installed/Contents/MacOS/TactoraUpdater" ]] && pgrep -x -u "$(id -u)" Tactora >/dev/null; then
+    exec bash "$project/scripts/package-update.sh" "$@"
+fi
 stage=$(mktemp -d "$HOME/Applications/.tactora-update.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 candidate="$stage/方寸.app"

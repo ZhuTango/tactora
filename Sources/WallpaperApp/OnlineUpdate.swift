@@ -1,104 +1,182 @@
 import AppKit
 
-struct OnlineRelease: Decodable {
-    struct Asset: Decodable {
-        let name: String
-        let browser_download_url: URL
-    }
-
-    let tag_name: String
-    let assets: [Asset]
-
-    var version: String { String(tag_name.dropFirst()) }
-
-    func isNewer(than installed: String) throws -> Bool {
-        func components(_ value: String) throws -> [UInt] {
-            let parts = value.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count == 3 else { throw URLError(.cannotParseResponse) }
-            return try parts.map {
-                guard !$0.isEmpty, $0.allSatisfy({ $0.isASCII && $0.isNumber }), let number = UInt($0)
-                else { throw URLError(.cannotParseResponse) }
-                return number
-            }
-        }
-        guard tag_name.first == "v" else { throw URLError(.cannotParseResponse) }
-        return try components(installed).lexicographicallyPrecedes(components(version))
-    }
-
-    func downloadURL(architecture: String) -> URL? {
-        let filename = "Tactora-\(version)-\(architecture).zip"
-        let expected = "https://github.com/ZhuTango/tactora/releases/download/\(tag_name)/\(filename)"
-        return assets.first { $0.name == filename && $0.browser_download_url.absoluteString == expected }?.browser_download_url
-    }
-
-    static func latest() async throws -> Self {
-        let endpoint = URL(string: "https://api.github.com/repos/ZhuTango/tactora/releases/latest")!
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Tactora-Update-Check", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        return try JSONDecoder().decode(Self.self, from: data)
-    }
-}
-
 @MainActor
 final class OnlineUpdate {
-    private var checking = false
+    private var operation: Task<Void, Never>?
+    private var panel: UpdatePanel?
+    private var installer: Process?
+    private(set) var handingOff = false
+    private(set) var switching = false
+    private let installed = Bundle.main.bundleURL
+    private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
+    private var build: Int { Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") ?? 0 }
+
     private func t(_ zh: String, _ en: String) -> String { AppLanguage.english ? en : zh }
 
-    func check() async {
-        guard !checking else { return }
-        checking = true
-        defer { checking = false }
-        NSApp.activate(ignoringOtherApps: true)
-        // A non-modal status panel keeps the menu bar app responsive during the request.
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 80),
-                            styleMask: [.titled], backing: .buffered, defer: false)
-        panel.title = t("正在检查更新…", "Checking for Updates…")
-        let label = NSTextField(labelWithString: t("正在连接 GitHub Releases。", "Connecting to GitHub Releases."))
-        label.frame.origin = NSPoint(x: 24, y: 32)
-        panel.contentView?.addSubview(label)
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
-        let alert = NSAlert()
-        let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        var destination: URL?
-        do {
-            let release = try await OnlineRelease.latest()
-            if try release.isNewer(than: installed) {
-                #if arch(arm64)
-                let architecture = "arm64"
-                #else
-                let architecture = "x86_64"
-                #endif
-                destination = release.downloadURL(architecture: architecture)
-                alert.messageText = t("发现新版方寸 \(release.version)", "Tactora \(release.version) is available")
-                if destination != nil {
-                    alert.informativeText = t("当前版本为 \(installed)。点击下载后，安装包将通过默认浏览器下载。",
-                                              "You have \(installed). Your default browser will download the update.")
-                    alert.addButton(withTitle: t("下载新版", "Download Update"))
-                } else {
-                    destination = URL(string: "https://github.com/ZhuTango/tactora/releases/latest")
-                    alert.informativeText = t("该版本没有适用于本机的安装包。", "This release has no package for this Mac.")
-                    alert.addButton(withTitle: t("查看发布说明", "View Release Notes"))
+    // Only look for a prepared local package when opening the menu. Never make
+    // a network request from a menu delegate or during a telemetry refresh.
+    func configureMenuItem(_ item: NSMenuItem) {
+        guard let offer = try? UpdateOffer.local(newerThan: version, build: build),
+              let number = offer.build else { return }
+        let next = "\(offer.version) (\(number))"
+        item.title = t("立即升级到 \(next)", "Update Now to \(next)")
+        item.toolTip = t("校验本机安装包并自动重启方寸，保留代理连接。", "Verify the local update and restart Tactora while keeping the proxy connected.")
+        item.representedObject = offer
+    }
+
+    func check(proxy: ProxyModel, ready: UpdateOffer? = nil) {
+        guard operation == nil, !switching else { return }
+        operation = Task { [self] in
+            defer { operation = nil; panel?.hide(); panel = nil }
+            let status = UpdatePanel()
+            panel = status
+            status.onCancel = { [weak self] in self?.operation?.cancel() }
+            NSApp.activate(ignoringOtherApps: true)
+            do {
+                if let ready {
+                    try proxy.checkUpdateAvailability()
+                    try await install(ready, proxy: proxy, status: status)
+                    return
                 }
-                alert.addButton(withTitle: t("稍后", "Later"))
-            } else {
-                alert.messageText = t("无需更新", "You’re up to date")
-                alert.informativeText = t("当前版本 \(installed)，最新公开版本 \(release.version)。",
-                                          "Installed version: \(installed). Latest public release: \(release.version).")
+                guard let offer = try await findOffer(status) else { return }
+                try Task.checkCancellation()
+                status.hide()
+                try proxy.checkUpdateAvailability()
+                let alert = NSAlert()
+                let next = offer.version + (offer.build.map { " (\($0))" } ?? "")
+                alert.messageText = t("升级到方寸 \(next)", "Update Tactora to \(next)")
+                let source = offer.archive.isFileURL
+                    ? t("本机安装包已就绪。", "The local package is ready.")
+                    : t("方寸将自动下载并校验安装包。", "Tactora will download and verify the package.")
+                alert.informativeText = t("当前版本 \(version) (\(build))。", "Current version \(version) (\(build)). ") +
+                    source + t("\n\n方寸会自动重启。正在运行的代理内核会继续处理连接。", "\n\nTactora will reopen automatically. The running proxy core will keep handling connections.")
+                alert.addButton(withTitle: t("立即升级", "Update Now"))
+                let later = alert.addButton(withTitle: t("稍后", "Later"))
+                later.keyEquivalent = "\u{1b}"
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                try await install(offer, proxy: proxy, status: status)
+            } catch {
+                if Task.isCancelled { return }
+                status.hide()
+                show(t("升级未完成", "Update not completed"), error.localizedDescription)
             }
+        }
+    }
+
+    private func findOffer(_ status: UpdatePanel) async throws -> UpdateOffer? {
+        // Developer builds can be installed offline without publishing a release.
+        if let local = try UpdateOffer.local(newerThan: version, build: build) { return local }
+        status.show(t("正在检查更新…", "Checking for updates…"),
+                    t("正在连接 GitHub Releases。", "Connecting to GitHub Releases."), cancel: t("取消", "Cancel"))
+        let release = try await OnlineRelease.latest()
+        try Task.checkCancellation()
+        status.hide()
+        guard try release.isNewer(than: version) else {
+            show(t("无需更新", "You’re up to date"),
+                 t("当前版本 \(version) (\(build))，最新公开版本 \(release.version)。",
+                   "Installed \(version) (\(build)). Latest public release \(release.version)."))
+            return nil
+        }
+        guard let offer = try release.offer() else {
+            show(t("没有适合本机的安装包", "No compatible package"),
+                 t("版本 \(release.version) 暂未提供本机架构的安装包。", "Release \(release.version) does not include a package for this Mac."))
+            return nil
+        }
+        return offer
+    }
+
+    private func install(_ offer: UpdateOffer, proxy: ProxyModel, status: UpdatePanel) async throws {
+        let transaction = UpdateTransaction(installed: installed, id: UUID())
+        try FileManager.default.createDirectory(at: transaction.stage, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer {
+            if !handingOff { try? FileManager.default.removeItem(at: transaction.stage) }
+        }
+        let archive: URL
+        if offer.archive.isFileURL {
+            archive = offer.archive
+        } else {
+            status.show(t("正在下载方寸 \(offer.version)…", "Downloading Tactora \(offer.version)…"),
+                        t("下载期间可以继续使用方寸。", "You can keep using Tactora during the download."), cancel: t("取消", "Cancel"))
+            let download = UpdateDownload { [weak status] amount, total in
+                Task { @MainActor in status?.downloaded(amount, of: total) }
+            }
+            archive = try await download.fetch(offer.archive)
+        }
+        let targetBuild: Int
+        do {
+            defer { if !offer.archive.isFileURL { try? FileManager.default.removeItem(at: archive) } }
+            try Task.checkCancellation()
+            status.show(t("正在准备升级…", "Preparing update…"),
+                        t("正在核对安装包、版本和签名。", "Checking the package, version and code signatures."), cancel: t("取消", "Cancel"))
+            targetBuild = try await Task.detached(priority: .userInitiated) {
+                let app = try UpdatePackage.prepare(archive: archive, sha256: offer.sha256, installed: transaction.installed,
+                                                stage: transaction.stage, version: offer.version, build: offer.build)
+                guard let number = Bundle(url: app)?.infoDictionary?["CFBundleVersion"] as? String,
+                      let value = Int(number) else { throw CocoaError(.fileReadCorruptFile) }
+                return value
+            }.value
+        }
+        try Task.checkCancellation()
+        status.show(t("正在准备重启…", "Preparing to restart…"),
+                    t("正在确认代理连接可以交给升级助手。", "Checking that the installer can keep your proxy connected."))
+        switching = true
+        do {
+            let lease = try await proxy.prepareForUpdate()
+            let plan = UpdatePlan(version: offer.version, build: targetBuild, lease: lease, english: AppLanguage.english)
+            try JSONEncoder().encode(plan).write(to: transaction.planFile, options: .atomic)
+            let job = Process()
+            let helper = transaction.stage.appendingPathComponent("TactoraUpdater")
+            try FileManager.default.copyItem(at: installed.appendingPathComponent("Contents/MacOS/TactoraUpdater"), to: helper)
+            job.executableURL = helper
+            job.arguments = [transaction.id.uuidString]
+            job.standardInput = FileHandle.nullDevice
+            job.standardOutput = FileHandle.nullDevice
+            job.standardError = FileHandle.nullDevice
+            try job.run()
+            installer = job
+            let limit = ProcessInfo.processInfo.systemUptime + 30
+            while job.isRunning, ProcessInfo.processInfo.systemUptime < limit {
+                if transaction.read("ready") != nil {
+                    handingOff = true
+                    status.hide()
+                    NSApp.terminate(nil)
+                    return
+                }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let message = transaction.read("error") ?? t("升级助手未就绪。方寸仍在运行，请稍后重试。", "Installer unavailable. Tactora is still running. Try again later.")
+            throw NSError(domain: "Tactora.Upgrade", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         } catch {
-            alert.messageText = t("检查更新失败", "Couldn’t check for updates")
-            alert.informativeText = error.localizedDescription
+            proxy.cancelUpdate()
+            switching = false
+            installer = nil
+            throw error
         }
-        panel.orderOut(nil)
-        if alert.runModal() == .alertFirstButtonReturn, let destination, !NSWorkspace.shared.open(destination) {
-            let failure = NSAlert()
-            failure.messageText = t("无法打开默认浏览器", "Couldn’t open your default browser")
-            failure.informativeText = destination.absoluteString
-            failure.runModal()
+    }
+
+    func launchProxy(_ proxy: ProxyModel, transaction: UpdateTransaction?, lease: ProxyUpdateLease?) {
+        proxy.launch(resuming: lease, fromUpdate: transaction != nil)
+        guard let transaction else { return }
+        switching = true
+        Task {
+            do {
+                try await proxy.waitForUpdateResume()
+                try transaction.signal("accepted", String(getpid()))
+                switching = false
+            } catch {
+                try? transaction.signal("rejected", error.localizedDescription)
+                // The installer still owns the original pipes and will reopen the old app.
+                handingOff = true
+                NSApp.terminate(nil)
+            }
         }
+    }
+
+    private func show(_ title: String, _ message: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.runModal()
     }
 }

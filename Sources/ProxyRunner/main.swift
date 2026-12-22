@@ -60,15 +60,18 @@ struct ProxyRunner {
             source.resume()
             return source
         }
-        let input = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: .global())
-        input.setEventHandler {
+        // Darwin's DispatchSourceRead may miss EOF on an empty named FIFO.
+        // A blocking read wakes on the last writer, including an updater that
+        // temporarily owns the pipe between the old and new app processes.
+        DispatchQueue.global().async {
             var byte: UInt8 = 0
-            let count = read(STDIN_FILENO, &byte, 1)
-            if count == 0 || (count < 0 && errno != EINTR && errno != EAGAIN) { wake.signal() }
+            while true {
+                let count = read(STDIN_FILENO, &byte, 1)
+                if count == 0 || (count < 0 && errno != EINTR) { break }
+            }
+            wake.signal()
         }
-        input.resume()
-        withExtendedLifetime((signals, input)) { wake.wait() }
-        input.cancel()
+        withExtendedLifetime(signals) { wake.wait() }
         if !child.isRunning { exit(child.terminationStatus == 0 ? 0 : 1) }
         child.terminate()
         if reaped.wait(timeout: .now() + 2) == .timedOut, child.isRunning {

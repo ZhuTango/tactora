@@ -133,7 +133,7 @@ struct ProxyEngineChecks {
     }
 
     // Use the app's actual mixed port. Avoid HTTP clients that may bypass a proxy for localhost.
-    static func roundTrip(port: Int, destination: Int) {
+    static func roundTrip(port: Int, destination: Int, duringConnection: () async throws -> Void = {}) async throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         check(fd >= 0, "socket")
         defer { close(fd) }
@@ -165,6 +165,7 @@ struct ProxyEngineChecks {
         var header = read()
         while !header.contains("\r\n\r\n") && header.utf8.count < 4096 { header += read() }
         check(header.hasPrefix("HTTP/1.1 200"), "HTTP CONNECT")
+        try await duringConnection()
         write("PING")
         var reply = read()
         while reply.utf8.count < 4 { reply += read() }
@@ -275,6 +276,50 @@ struct ProxyEngineChecks {
         print("PASS: remote YAML, text and MRS providers, cached restart, DNS, override, rollback, node merge and batch migration")
     }
 
+    static func handoff(binaries: URL, directory: URL, destination: Int) async throws {
+        let app = Process(), input = Pipe(), output = Pipe()
+        app.executableURL = Bundle.main.executableURL!
+        app.arguments = ["--previous-app"]
+        app.standardInput = input
+        app.standardOutput = output
+        try app.run()
+        defer { try? input.fileHandleForWriting.close() }
+        let data = try output.fileHandleForReading.read(upToCount: 2048)!
+        let lease = try JSONDecoder().decode(ProxyUpdateLease.self, from: data)
+        check(lease.runner.pid == child(of: app.processIdentifier, executable: binaries.appendingPathComponent("TactoraProxyRunner")), "runner identity")
+        let core = child(of: lease.runner.pid, executable: binaries.appendingPathComponent("mihomo"))
+        let config = directory.appendingPathComponent("config.yaml")
+        let original = try Data(contentsOf: config)
+        let settings = try JSONSerialization.jsonObject(with: original) as! [String: Any]
+        let port = settings["mixed-port"] as! Int
+        check(data.range(of: Data((settings["secret"] as! String).utf8)) == nil, "handoff leaked secret")
+        let keepAlive = try lease.hold(in: directory)
+        let next = ProxyEngine(directory: directory, binaries: binaries)
+        let exited = AsyncStream.makeStream(of: Bool.self)
+        try await roundTrip(port: port, destination: destination) {
+            try input.fileHandleForWriting.close()
+            app.waitUntilExit()
+            check(app.terminationStatus == 0, "previous app failed")
+            let wrong = ProxyUpdateLease(runner: .init(pid: lease.runner.pid, inode: 0), guardProcess: nil)
+            await reject { try await next.resume(wrong, onExit: {}) }
+            await reject { try await next.load() }
+            check(try Data(contentsOf: config) == original, "failed handoff erased running profile")
+            try await next.resume(lease) { exited.continuation.yield(true) }
+            for handle in keepAlive { try handle.close() }
+            check(try await next.updateLease() == lease, "handoff replaced live worker")
+            let state = await next.state()
+            check(state.port == port && !state.system, "handoff changed proxy settings")
+            check(try await state.api!.snapshot().groups.first?.selected == "DIRECT", "handoff changed node")
+        }
+        check(kill(core, SIGKILL) == 0, "simulate inherited core crash")
+        var events = exited.stream.makeAsyncIterator()
+        check(await events.next() == true, "inherited runner crash not observed")
+        exited.continuation.finish()
+        check(try await next.reapIfNeeded(), "inherited worker not cleaned up")
+        check(!files.fileExists(atPath: config.path), "inherited runtime leaked")
+        print("PASS: TCP CONNECT survives previous process exit, failed adoption, successful adoption and keeper exit; crash cleanup verified")
+    }
+
     static func main() async throws {
         let binaries = Bundle.main.executableURL!.deletingLastPathComponent()
         check(binaries.lastPathComponent.hasPrefix("proxy-engine."), "requires a private test directory")
@@ -285,6 +330,19 @@ struct ProxyEngineChecks {
         let first = binaries.appendingPathComponent("线路一.yaml")
         let second = binaries.appendingPathComponent("线路二.yaml")
         let invalid = binaries.appendingPathComponent("invalid.yaml")
+        let transfer = binaries.appendingPathComponent("update-test")
+        if CommandLine.arguments[1] == "--previous-app" {
+            let old = ProxyEngine(directory: transfer, binaries: binaries)
+            try await old.load()
+            try await old.importFile(first)
+            try await old.start(onExit: {})
+            try await old.state().api!.select(group: "线路", node: "DIRECT")
+            let lease = try await old.updateLease()!
+            try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(lease))
+            try FileHandle.standardOutput.close()
+            _ = FileHandle.standardInput.readDataToEndOfFile()
+            withExtendedLifetime(old) { _exit(0) }
+        }
         let profile = """
         allow-lan: true
         external-controller: 0.0.0.0:9999
@@ -330,7 +388,7 @@ struct ProxyEngineChecks {
         check((current["external-controller"] as? String)?.hasPrefix("127.0.0.1:") == true, "controller address")
         try await api.select(group: "线路", node: "DIRECT")
         check(try await api.snapshot().groups.first?.selected == "DIRECT", "node selection")
-        roundTrip(port: active.port, destination: Int(CommandLine.arguments[1])!)
+        try await roundTrip(port: active.port, destination: Int(CommandLine.arguments[1])!)
         check(try await api.traffic().upload >= 4, "forwarded traffic")
         try await engine.mode("global")
         check(try await api.snapshot().mode == "global", "mode switch")
@@ -406,5 +464,6 @@ struct ProxyEngineChecks {
         }
         try await vergeHTTP(binaries: binaries, source: Data(contentsOf: first), updated: Data(contentsOf: second))
         try await advanced(binaries: binaries, first: first, second: second)
+        try await handoff(binaries: binaries, directory: transfer, destination: Int(CommandLine.arguments[1])!)
     }
 }

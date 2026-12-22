@@ -61,6 +61,8 @@ final class ProxyTunController: ObservableObject {
     private var sleeping = false
     private var service: SMAppService { .daemon(plistName: ProxyTunIdentity.plist) }
     var serviceReady: Bool { service.status == .enabled }
+    // A temporarily sleeping or reconnecting tunnel still owns an XPC session.
+    var requiresContinuousSession: Bool { enabled || busy || desired != nil }
 
     init(runtimeURL: URL? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
