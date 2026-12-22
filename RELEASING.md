@@ -46,6 +46,8 @@
 
 本机打包使用 `bash scripts/package-update.sh`（或附上已签名的候选包路径），再点方寸菜单中的「立即升级到」。本地开发包文件名含构建号，正式版 GitHub 资产仍为 `Tactora-X.Y.Z-arm64.zip`，使用 `ditto -c -k --norsrc --keepParent` 打包，根目录为 `方寸.app`。应用核对 GitHub 资产的 SHA-256 摘要，拒绝缺少摘要的包。签名证书必须与安装版一致，构建号必须递增。
 
+正式发布时，完成 arm64 构建后运行 `python3 scripts/package-notices.py`，与安装包同页上传 `Tactora-X.Y.Z-sources.tar.gz` 和对应的 `.sha256`，在发布说明标注第三方源码位置。更换内核或词库版本时，同步更新脚本中的版本校验、来源与许可说明。
+
 应用内升级由原版随附的签名助手执行。助手先接手代理，再等方寸退出、风扇助手交还系统控制并退出，最长等待风扇助手 75 秒。不要强制结束助手。通过同卷原子交换替换安装包，新版完成启动和代理交接后，将上一版保存在安装目录旁的 `.tactora-previous`。新版无法启动或拒绝交接且已退出时可自动换回旧版。若新版仍在运行，则保留暂存目录并提示，避免在进程运行时强制替换。旧版首次迁移使用 `bash scripts/update.sh`，需要先确认通信不依赖该版的代理。
 
 温控已开启时，升级后用 `launchctl print system/local.tango.macbglive.fan-helper` 核对助手进程已更新，确认温控设置显示已接管、实际转速跟随目标，并检查主程序日志中没有持续的 `Received message forbidden due to code signing requirement`。若更新前方寸正在运行且温控已开启，升级助手会等待新进程收到助手确认已接管的心跳。45 秒内未收到时会明确报告已安装但温控未确认。仅验证磁盘签名无法确认运行中的助手正常。

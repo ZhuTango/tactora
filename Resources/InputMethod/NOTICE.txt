@@ -9,10 +9,14 @@ The native libraries come from the unmodified upstream macOS universal release,
 re-signed for the enclosing bundle. No third-party Lua scripts are executed.
 
 雾凇拼音 (Rime Ice), iDvel and contributors
-GPL-3.0-only. See GPL-3.0.txt.
+GPL-3.0-only. See GPL-3.0.txt for the license and warranty disclaimer.
 https://github.com/iDvel/rime-ice/tree/a324536f15d62f0f46315c4ee93f58d01d294342
-The Chinese and English tables are compiled with adapted full-pinyin and
-Flypy spelling rules. The app uses its own candidate window and key bindings.
+Tactora adapted the full-pinyin and Flypy spelling rules for the bundled
+schemas and compiled the Chinese and English tables in December 2026.
+The app uses its own candidate window and key bindings. See the source
+dictionary headers for individual contributions, including the vocabulary
+derived from Tencent AI Lab Chinese Embedding by Huandeep and contributors.
+https://github.com/iDvel/rime-ice/issues/24
 
 万象拼音 (Wanxiang), amzxyz and contributors
 CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
@@ -22,9 +26,13 @@ We compile the base simplified Chinese dictionaries, normalize pinyin tones
 for typing and use a custom schema with optional upstream grammar settings.
 The separate optional grammar model is downloaded only on request.
 
-Source and reproducible data preparation instructions
-https://github.com/ZhuTango/tactora
-scripts/prepare-ime.py, Resources/InputMethod/Rime, scripts/build-ime.sh
+对应源码和词库可在方寸同版本发布页免费下载，文件名为 Tactora-<版本>-sources.tar.gz。
+https://github.com/ZhuTango/tactora/releases
+Select the release matching the app version. Download Tactora-<version>-sources.tar.gz
+beside the app archive at no charge. README.txt in that archive explains how
+to edit and rebuild the dictionaries with scripts/prepare-ime.py and
+Resources/InputMethod/Rime. See scripts/build-ime.sh in the matching tag
+for integration with the separately signed input method.
 
 llama.cpp b13598, Copyright (c) 2023–2026 The ggml authors
 MIT. See llama.cpp-LICENSE.txt in Apple Silicon builds.

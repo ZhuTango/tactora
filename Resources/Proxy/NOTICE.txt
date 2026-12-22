@@ -1,10 +1,21 @@
-Mihomo Meta v1.19.35 — Copyright The Mihomo contributors, GNU GPL v3
-https://github.com/MetaCubeX/mihomo/tree/v1.19.35
-Corresponding source and build instructions:
-https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz
-https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35
-Tactora invokes the upstream darwin-arm64 binary as a separate executable, signed locally.
-See Mihomo-GPL-3.0.txt for the full license.
+方寸网络代理 · Tactora network proxy
 
-libyaml 0.2.5 — https://github.com/yaml/libyaml
-See libyaml-MIT.txt for copyright and license.
+Mihomo Meta v1.19.35 — Copyright The Mihomo contributors
+GNU GPL v3. The license and warranty disclaimer are in Mihomo-GPL-3.0.txt.
+Tactora signs and launches the upstream darwin-arm64 release as a separate
+process. Tactora makes no source changes to Mihomo.
+https://github.com/MetaCubeX/mihomo/tree/af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0
+https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35
+
+对应源码与许可证可在方寸同版本发布页免费下载，文件名为 Tactora-<版本>-sources.tar.gz。
+https://github.com/ZhuTango/tactora/releases
+Select the release matching the app version. Download Tactora-<version>-sources.tar.gz
+beside the app archive at no charge. See README.txt in that archive.
+It includes the Mihomo source tree, the release vendor directory with its
+dependency notices, the public CA bundle used by the release build, and Go
+runtime sources with their license. The upstream workflow is in
+.github/workflows/build.yml. The dependency versions are in vendor/modules.txt.
+
+libyaml 0.2.5 — https://github.com/yaml/libyaml/tree/0.2.5
+Only the parser components are linked. See libyaml-MIT.txt for copyright
+and license. Source preparation and build flags are in scripts/proxy-flags.sh.
