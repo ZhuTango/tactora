@@ -113,6 +113,36 @@ struct IMESettingsChecks {
             settle()
             try snap("official")
         }
+        // Check the actual SwiftUI sheet and the shared native candidate view.
+        // A cancelled change must never update the running input method.
+        func studio(_ apply: Bool) throws {
+            let initial = IMEPreferences.appearance
+            click(AppLanguage.english ? 332 : 277, 354)
+            settle()
+            guard let editor = window.attachedSheet, let content = editor.contentView,
+                  let preview = descendants(content).compactMap({ $0 as? IMECandidateView }).first,
+                  let tone = descendants(content).compactMap({ $0 as? NSSegmentedControl })
+                    .first(where: { ["原色", "Original"].contains($0.label(forSegment: 0) ?? "") })
+            else { preconditionFailure("Could not open the theme studio") }
+            let second = preview.subviews.compactMap { $0 as? NSButton }.first { $0.tag == 1 }!
+            precondition(second.sendAction(second.action, to: second.target))
+            settle()
+            try snap("studio", target: content)
+            tone.selectedSegment = 2
+            tone.sendAction(tone.action!, to: tone.target)
+            settle()
+            try snap("studio-light", target: content)
+            precondition(IMEPreferences.appearance == initial)
+            click(content.bounds.width - (apply ? 53 : 128), content.bounds.height - 34, in: editor)
+            settle()
+            precondition(window.attachedSheet == nil)
+            var expected = initial
+            if apply { expected.artOptions.tone = .light }
+            precondition(IMEPreferences.appearance == expected)
+        }
+        try studio(false)
+        try studio(true)
+        print("PASS: theme studio renders, accepts candidate clicks, cancels safely and saves only on Apply")
         window.appearance = NSAppearance(named: .aqua)
         host.layer?.backgroundColor = NSColor(calibratedWhite: 0.96, alpha: 1).cgColor
         compact.skin = .bamboo
@@ -229,6 +259,19 @@ struct IMESettingsChecks {
         precondition(IMEPreferences.mode == .light)
         precondition(!IMEAIModel.isInstalled && !IMEModel.isInstalled && IMEPreferences.ollamaModel.isEmpty)
         print("PASS: \(AppLanguage.english ? "English" : "Chinese") UI switches modes and layouts in isolated preferences")
+        click(395,28)
+        settle()
+        guard let advanced = window.attachedSheet, let pane = advanced.contentView else {
+            preconditionFailure("Input enhancements did not open")
+        }
+        for index in 0..<6 {
+            click(74,72 + CGFloat(index)*41,in:advanced)
+            try snap("enhance-\(index)",target:pane)
+        }
+        click(683,34,in:advanced)
+        settle()
+        precondition(window.attachedSheet == nil)
+        print("PASS: opened enhancement settings, navigated all sections and closed")
         let entries = "fc=方寸\nfc=方寸输入法"
         try IMEPreferences.savePhrases(entries)
         click(476, 28)

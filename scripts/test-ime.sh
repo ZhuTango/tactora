@@ -19,3 +19,4 @@ bash scripts/test-ime-artwork.sh
 bash scripts/test-ime-layout.sh
 bash scripts/test-ime-settings.sh
 bash scripts/test-ime-ai.sh
+bash scripts/test-ime-quick.sh

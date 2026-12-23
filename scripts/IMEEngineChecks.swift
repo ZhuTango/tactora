@@ -124,6 +124,158 @@ import Darwin
             precondition(engine.takeCommit() == nil && engine.snapshot.raw.isEmpty)
         }
 
+        // Match complete keystroke streams against a clean public dictionary;
+        // no personal history or results learned on the preceding schema.
+        func checkPlus() {
+            engine.configure(options: IMEOptions(), privateMode: true)
+            precondition(engine.error == nil)
+            let cases = [
+                ("api", "API"), ("apiwendang", "API文档"), ("gaixiaapi", "改下API"),
+                ("bangwocheckyixia", "帮我check一下"), ("bangworeviewyixia", "帮我review一下"),
+                ("githubdizhi", "GitHub地址"), ("okr", "OKR"), ("okrwendang", "OKR文档"),
+                ("aimoxing", "AI模型"), ("uisheji", "UI设计"), ("kanxiapr", "看下PR"), ("woaini", "我爱你"),
+                ("mingchao", "鸣潮"), ("changli", "长离"), ("mingchaochangli", "鸣潮长离"),
+                ("mingchaojinxi", "鸣潮今汐"), ("fangcunshurufa", "方寸输入法"),
+                ("xuqiupingshen", "需求评审"), ("shijianfenxi", "事件分析"),
+                ("damoxing", "大模型"), ("guangquan", "光圈"), ("shujuku", "数据库"),
+                ("jintainxiawukaihui", "今天下午开会"), ("jintinxiawukaihui", "今天下午开会"),
+                ("jinttianxiawukaihui", "今天下午开会"), ("jintianxaiwukaihui", "今天下午开会"),
+                ("nihaao", "你好"), ("nihoa", "你好"), ("zaoshagnhao", "早上好"),
+                ("jtxwkh", "今天下午开会"), ("mtswkh", "明天上午开会"),
+                ("sf", "是否"), ("codex", "Codex"), ("gitlab", "GitLab"), ("okk", "okk"),
+                ("shushu", "叔叔"), ("huaping", "花瓶"), ("kaixin", "开心"),
+                ("zhongguor", "中国人"), ("jintianxiawukaihui", "今天下午开会")
+            ]
+            var timings = [Double]()
+            for (code, expected) in cases {
+                for byte in code.utf8 {
+                    let start = CFAbsoluteTimeGetCurrent()
+                    precondition(engine.process(Int(byte)))
+                    _ = engine.snapshot
+                    timings.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+                }
+                let result = engine.snapshot
+                precondition(result.candidates.first == expected,
+                             "\(engine.schema) \(code) expected \(expected), got \(result.candidates)")
+                precondition(engine.process(0x20) && engine.takeCommit() == expected,
+                             "Space commit disagrees with first candidate in \(code)")
+                precondition(engine.takeCommit() == nil && engine.snapshot.raw.isEmpty)
+            }
+            timings.sort()
+            print(String(format: "%@ private: %d/%d first choices + space; %d keys, P50 %.2f P95 %.2f ms",
+                         engine.schema, cases.count, cases.count, timings.count,
+                         timings[timings.count / 2], timings[timings.count * 95 / 100]))
+            precondition(ChoiceHistory.shared.ranked("pinyin:apiwendang").isEmpty)
+            type("ai")
+            precondition(engine.snapshot.candidates.first != "AI" && engine.snapshot.candidates.contains("AI"))
+            engine.clear()
+            type("cod")
+            precondition(engine.snapshot.candidates.contains("Codex"))
+            engine.clear()
+            type("fczt")
+            precondition(!engine.snapshot.candidates.contains("方寸自定义短语"))
+            engine.clear()
+
+            var config = IMEOptions()
+            config.fuzzy = ["n-l", "z-zh"]
+            engine.configure(options: config, privateMode: true)
+            for (code, expected) in [("lihao", "你好"), ("zongguo", "中国")] {
+                type(code)
+                precondition(engine.snapshot.candidates.contains(expected))
+                engine.clear()
+            }
+            config.packs.remove("game")
+            config.mixed = false
+            config.correction = false
+            config.dynamicPhrases = false
+            config.abbreviation = false
+            engine.configure(options: config, privateMode: true)
+            for (code, word) in [("mingchao", "鸣潮"), ("apiwendang", "API文档"),
+                                 ("jintainxiawukaihui", "今天下午开会")] {
+                type(code)
+                precondition(engine.snapshot.candidates.first != word)
+                engine.clear()
+            }
+            engine.configure(options: IMEOptions(), privateMode: false)
+            precondition(engine.error == nil)
+            for code in ["rq", "sj"] {
+                type(code)
+                let dynamic = engine.snapshot.candidates[1]
+                precondition(dynamic.contains(code == "rq" ? "-" : ":") && engine.ruleKey(1) == nil)
+                precondition(engine.select(1) && engine.takeCommit() == dynamic)
+                precondition(ChoiceHistory.shared.ranked("pinyin:" + code).isEmpty)
+            }
+            type("niho")
+            precondition(engine.moveCaret(-1))
+            type("a")
+            precondition(engine.snapshot.raw == "nihao" && engine.snapshot.caret == 4)
+            precondition(engine.process(0xff08) && engine.snapshot.raw == "niho" && engine.snapshot.caret == 3)
+            type("a")
+            precondition(engine.moveCaret(-1) && engine.process(0xffff) && engine.snapshot.raw == "niho")
+            type("a")
+            precondition(engine.process(0x20) && engine.takeCommit() == "你好" && engine.snapshot.caret == nil)
+        }
+
+        func checkManagement() {
+            let history = ChoiceHistory.shared
+            let key = "pinyin:ni"
+            type("ni")
+            let all = pages(size: 5)
+            let deep = all[15]
+            precondition(engine.ruleKey(0) == key)
+            precondition(history.setRule("hide", spelling: key, word: deep))
+            engine.refreshCandidates()
+            precondition(pages(size: 5) == all.filter { $0 != deep })
+            precondition(history.setRule("", spelling: key, word: deep))
+            precondition(history.setRule("lower", spelling: key, word: all[0]))
+            engine.refreshCandidates()
+            precondition(engine.snapshot.candidates.first == all[1])
+            precondition(history.setRule("", spelling: key, word: all[0]))
+            precondition(history.setRule("pin", spelling: key, word: deep))
+            engine.refreshCandidates()
+            let pinned = pages(size: 5)
+            precondition(pinned[0] == deep && pinned.count == all.count && Set(pinned) == Set(all))
+            precondition(history.setRule("", spelling: key, word: deep))
+            engine.clear()
+
+            let customKey = "pinyin:ninhao"
+            history.record("临时测试短语", spelling: customKey, nativeIndex: 12, corrected: true)
+            type("ninhao")
+            precondition(engine.snapshot.candidates.first == "临时测试短语")
+            precondition(history.setRule("pin", spelling: customKey, word: "自定义置顶"))
+            engine.refreshCandidates()
+            precondition(engine.snapshot.candidates.first == "自定义置顶")
+            engine.configure(options: IMEOptions(), privateMode: true)
+            precondition(engine.snapshot.raw == "ninhao" && engine.ruleKey(0) == nil)
+            precondition(!engine.snapshot.candidates.contains("自定义置顶"))
+            precondition(!engine.snapshot.candidates.contains("临时测试短语"))
+            engine.configure(options: IMEOptions(), privateMode: false)
+            precondition(engine.process(44) && engine.takeCommit() == "自定义置顶，")
+            precondition(history.setRule("", spelling: customKey, word: "自定义置顶"))
+
+            type("haha")
+            let symbolKey = "symbols:pinyin:haha"
+            precondition(engine.ruleKey(2) == symbolKey)
+            let emoji = engine.snapshot.candidates[3]
+            precondition(history.setRule("pin", spelling: symbolKey, word: emoji))
+            engine.refreshCandidates()
+            precondition(engine.snapshot.candidates[2] == emoji)
+            precondition(history.setRule("hide", spelling: symbolKey, word: emoji))
+            engine.refreshCandidates()
+            precondition(!engine.snapshot.candidates.contains(emoji))
+            precondition(history.setRule("", spelling: symbolKey, word: emoji))
+            engine.clear()
+
+            type("d")
+            guard let desired = engine.snapshot.candidates.firstIndex(of: "的") else {
+                preconditionFailure("Missing 的 for d")
+            }
+            precondition(engine.select(desired) && engine.takeCommit() == "的")
+            precondition(history.ranked("pinyin:d").first?.word == "的")
+            check("d", "的")
+            print("Private-mode isolation, caret editing, custom ranking and symbol rules passed")
+        }
+
         for mode in IMEMode.allCases {
             IMEPreferences.mode = mode
             IMEPreferences.flypy = false
@@ -134,6 +286,7 @@ import Darwin
             check("nihao", "你好")
             check("github", "GitHub")
             check("jintianxiawukaihui", "今天下午开会")
+            if mode != .ai { checkPlus() }
             checkPages()
             checkSymbols(commit: mode == IMEMode.allCases.last)
             type("zhongguo")
@@ -160,6 +313,7 @@ import Darwin
             IMEPreferences.flypy = false
             engine.switchMode(.smart)
             precondition(engine.schema == "smart_model")
+            checkPlus()
             check("jintianxiawukaihui", "今天下午开会")
             // Verify the grammar file itself is mapped by octagram, not just
             // that a preference and a schema label changed.
@@ -177,6 +331,9 @@ import Darwin
             check("nihao", "你好")
             print("Octagram model install, mapping, removal and fallback passed")
         }
+        IMEPreferences.flypy = false
+        engine.switchMode(.smart)
+        checkManagement()
         print("Rime checks passed in all three modes, full pinyin and Flypy")
     }
 }

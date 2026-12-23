@@ -100,6 +100,12 @@ def proxy_sources(out):
 def ime_sources(out):
     cache = ROOT / '.build/ime/archives'
     ice = checked(cache / 'ice.tar.gz', 'ddcac42009c808af9dd9e193bf3857729c4bce07824a102527df218265280b15')
+    stroke = checked(cache / 'stroke.tar.gz', '81aa94e30ae6a81ec4e46bd65a7539ea577bc5b95933a02f45013e9ad1b3976b')
+    with tarfile.open(fileobj=io.BytesIO(stroke)) as files:
+        for member in files:
+            name = member.name.partition('/')[2]
+            if member.isfile() and name in ('stroke.dict.yaml', 'LICENSE', 'AUTHORS', 'README.md'):
+                add(out, 'input/stroke/' + name, files.extractfile(member).read())
     wan = checked(cache / 'wanxiang.zip', '505f97a4cf66fc53a309c94107e76cec276492d0539b81f5ae189421d842b6de')
     llama = checked(cache / 'llama.tar.gz', 'f01bef18b55019669e17deb988bbc14b56b5efb300d2a01c4774ded8579d39c6')
     with tarfile.open(fileobj=io.BytesIO(ice)) as files:
@@ -107,7 +113,7 @@ def ime_sources(out):
             name = member.name.removeprefix(ICE)
             if member.isfile() and (name.startswith(('cn_dicts/', 'en_dicts/')) or name in
                                     ('LICENSE', 'README.md', 'opencc/emoji.txt', 'others/emoji-map.txt',
-                                     'rime_ice.dict.yaml', 'melt_eng.dict.yaml',
+                                     'rime_ice.dict.yaml', 'melt_eng.dict.yaml', 'radical_pinyin.dict.yaml',
                                      'melt_eng.schema.yaml', 'rime_ice.schema.yaml', 'double_pinyin_flypy.schema.yaml')):
                 add(out, 'input/ice/' + name, files.extractfile(member).read())
     with zipfile.ZipFile(io.BytesIO(wan)) as files:

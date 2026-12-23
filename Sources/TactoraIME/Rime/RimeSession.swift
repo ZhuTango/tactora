@@ -9,6 +9,7 @@ struct RimeSnapshot {
     var page = 0
     var isLastPage = true
     var commitPreview = ""
+    var caret: Int?
 }
 
 /// Serialized by the IMK event loop. The packaged, precompiled dictionaries
@@ -18,18 +19,32 @@ final class RimeSession {
     private(set) static var isReady = false
     private let api = rime_get_api()!.pointee
     private var id: RimeSessionId = 0
+    private var probe: RimeSessionId = 0
     private var pending: String?
     private(set) var schema = ""
     private(set) var error: String?
     var pageSize: Int
+    private var options: IMEOptions
+    private var requestedPrivate = false
+    private var privateMode = false
+    private var lexicon: InputLexicon
+    private var editCaret: Int?
 
-    // The permutation covers only the affected prefix. The actual highlighted
-    // slot stays in Rime so space, commit preview, and partial conversion agree.
-    private var order = [Int]()
-    private var words = [String]()
+    // Project native and added text onto one lazy list. Retaining the native
+    // index preserves partial conversion when the candidate is only a prefix.
+    private struct Text {
+        let word: String
+        let native: Int?
+    }
+    private var projected = false
+    private var texts = [Text]()
+    private var consumed = 0
+    private var exhausted = false
+    private var skip = Set<String>()
+    private var transient = Set<String>()
     private var partial = false
     private var symbols = SymbolSuggestions()
-    private var symbolCommit: (spelling: String, word: String, position: Int, suffix: String)?
+    private var addedCommit: String?
     private var selection: (spelling: String, word: String, native: Int, corrected: Bool)?
     private lazy var customCodes: Set<String> = {
         let list = (try? IMEPreferences.phraseList()) ?? ""
@@ -44,28 +59,52 @@ final class RimeSession {
     private func spelling(_ input: String) -> String? {
         guard !partial, (1...32).contains(input.utf8.count),
               input.utf8.allSatisfy({ (97...122).contains($0) }),
-              !customCodes.contains(input), !IsSecureEventInputEnabled() else { return nil }
+              privateMode || !customCodes.contains(input) else { return nil }
         return (schema.contains("_flypy") ? "flypy:" : "pinyin:") + input
     }
 
-    private func native(_ position: Int) -> Int {
-        order.indices.contains(position) ? order[position] : position
+    private func native(_ position: Int) -> Int? {
+        if !projected { return position }
+        guard texts.indices.contains(position) else { return nil }
+        return texts[position].native
     }
 
-    // Consume the underlying text stream only at text slots. A page can
-    // start or end inside the symbol group, including on a short last page.
-    private func candidates(at start: Int, count: Int) -> [String] {
-        var items = [String]()
+    private func nativeWords(at start: Int, count: Int) -> [Text] {
         var it = RimeCandidateListIterator()
-        let valid = api.candidate_list_from_index(id, &it, Int32(symbols.textIndex(start))) != 0
-        defer { if valid { api.candidate_list_end(&it) } }
+        guard count > 0, api.candidate_list_from_index(id, &it, Int32(start)) != 0 else { return [] }
+        defer { api.candidate_list_end(&it) }
+        var result = [Text]()
+        while result.count < count, api.candidate_list_next(&it) != 0, let text = it.candidate.text {
+            result.append(Text(word: String(cString: text), native: start + result.count))
+        }
+        return result
+    }
+
+    // Resolve and filter later pages lazily. A hidden or pinned word may have
+    // come from page 20: filtering only the first page would reintroduce it.
+    private func extend(to count: Int) {
+        while !exhausted && texts.count < count {
+            let batch = max(count - texts.count, pageSize)
+            let words = nativeWords(at: consumed, count: batch)
+            consumed += words.count
+            exhausted = words.count < batch
+            texts += words.filter { !skip.contains($0.word) }
+        }
+    }
+
+    private func candidates(at start: Int, count: Int) -> [String] {
+        let first = symbols.textIndex(start)
+        let end = symbols.textIndex(start + count)
+        if projected { extend(to: end) }
+        let words = projected ? texts : nativeWords(at: first, count: end - first)
+        var items = [String]()
         for position in start..<(start + count) {
             if let symbol = symbols.symbol(at: position) {
                 items.append(symbol)
             } else {
-                guard valid, api.candidate_list_next(&it) != 0, let text = it.candidate.text else { break }
-                let index = symbols.textIndex(position)
-                items.append(order.indices.contains(index) ? words[native(index)] : String(cString: text))
+                let index = symbols.textIndex(position) - (projected ? 0 : first)
+                guard words.indices.contains(index) else { break }
+                items.append(words[index].word)
             }
         }
         return items
@@ -77,78 +116,132 @@ final class RimeSession {
         let count = candidates(at: start, count: pageSize).count
         guard count > 0 else { return false }
         let target = min(position, start + count - 1)
-        if symbols.slots.contains(target) {
+        if !symbols.slots.contains(target), let index = native(symbols.textIndex(target)) {
+            guard api.highlight_candidate(id, index) != 0 else { return false }
+            symbols.cursor = nil
+        } else {
             symbols.cursor = target
-            return true
         }
-        guard api.highlight_candidate(id, native(symbols.textIndex(target))) != 0 else { return false }
-        symbols.cursor = nil
         return true
     }
 
     private func resetOrder() {
+        projected = false
         symbols = SymbolSuggestions()
-        order.removeAll(keepingCapacity: true)
-        words.removeAll(keepingCapacity: true)
+        texts.removeAll(keepingCapacity: true)
+        skip.removeAll(keepingCapacity: true)
+        transient.removeAll(keepingCapacity: true)
+        consumed = 0
+        exhausted = false
+    }
+
+    // Never mutate the composing session to inspect another spelling.
+    // The auxiliary session has no personal dictionary or custom phrases.
+    private func convert(_ code: String) -> String? {
+        if probe == 0 {
+            let session = api.create_session()
+            guard session != 0 else { return nil }
+            guard api.select_schema(session, schema + "_private") != 0 else {
+                _ = api.destroy_session(session)
+                return nil
+            }
+            api.set_option(session, "incognito_mode", 1)
+            probe = session
+        }
+        defer { api.clear_composition(probe) }
+        guard api.set_input(probe, code) != 0 else { return nil }
+        var it = RimeCandidateListIterator()
+        guard api.candidate_list_begin(probe, &it) != 0 else { return nil }
+        defer { api.candidate_list_end(&it) }
+        guard api.candidate_list_next(&it) != 0, let value = it.candidate.text else { return nil }
+        let word = String(cString: value)
+        return word.unicodeScalars.allSatisfy { (0x3400...0x9fff).contains($0.value) } ? word : nil
     }
 
     private func rank(_ input: String) {
         resetOrder()
         guard let key = spelling(input) else { return }
+        let flypy = schema.contains("_flypy")
+        let extra = lexicon.suggest(input, options: options, flypy: flypy, lookup: convert)
+        transient = extra.transient
+        let choices = privateMode ? [] : ChoiceHistory.shared.ranked(key)
+        let rules = privateMode ? [:] : ChoiceHistory.shared.rules(key)
         defer {
             if input.utf8.count >= 2 {
-                let first = order.count >= 2 ? [words[order[0]], words[order[1]]] : candidates(at: 0, count: 2)
-                symbols.populate(input: input, words: first, flypy: schema.contains("_flypy"), spelling: key)
+                let first = candidates(at: 0, count: 2)
+                symbols.populate(input: input, words: first, flypy: flypy,
+                                 spelling: key, privateMode: privateMode)
             }
         }
-        let choices = ChoiceHistory.shared.ranked(key)
-        guard !choices.isEmpty else { return }
-        // Only promote current candidates. Never synthesize an insertion from
-        // history; a dictionary change can remove a previously selected word.
-        let limit = min(256, max(24, (choices.map(\.index).max() ?? 0) + 12))
-        var found = [String: Int]()
-        var iterator = RimeCandidateListIterator()
-        guard api.candidate_list_begin(id, &iterator) != 0 else { return }
-        while words.count < limit && api.candidate_list_next(&iterator) != 0 {
-            guard let text = iterator.candidate.text else { break }
-            let word = String(cString: text)
-            if choices.contains(where: { $0.word == word }) { found[word] = words.count }
-            words.append(word)
-            if found.count == choices.count { break }
-        }
-        api.candidate_list_end(&iterator)
-        order = choices.compactMap { found[$0.word] }
-        let promoted = Set(order)
-        order += words.indices.filter { !promoted.contains($0) }
-        guard !order.elementsEqual(words.indices),
-              api.highlight_candidate(id, order[0]) != 0 else {
-            resetOrder()
+        guard !choices.isEmpty || !rules.isEmpty || !extra.first.isEmpty || !extra.alternatives.isEmpty else {
             return
         }
+        projected = true
+        let limit = min(256, max(10, (choices.map(\.index).max() ?? 0) + 5))
+        let words = nativeWords(at: 0, count: limit)
+        consumed = words.count
+        exhausted = consumed < limit
+        let pinned = rules.filter { $0.value == "pin" }.keys.sorted()
+        let leading = pinned + (choices.map(\.word) + extra.first).filter { rules[$0] == nil }
+        var seen = Set<String>()
+        func add(_ word: String) {
+            guard !word.isEmpty, seen.insert(word).inserted else { return }
+            texts.append(words.first { $0.word == word } ?? Text(word: word, native: nil))
+        }
+        leading.forEach(add)
+        let normal = words.filter { rules[$0.word] == nil }
+        if texts.isEmpty, let first = normal.first { add(first.word) }
+        for word in extra.alternatives where rules[word] == nil { add(word) }
+        for text in normal { add(text.word) }
+        for text in words where rules[text.word] == "lower" { add(text.word) }
+        let lowered = choices.map(\.word) + extra.first + extra.alternatives
+        for word in lowered where rules[word] == "lower" { add(word) }
+        skip = seen.union(rules.filter { $0.value == "hide" }.keys)
+        extend(to: 1)
+        if let first = texts.first {
+            if let index = first.native { _ = api.highlight_candidate(id, index) }
+            else { symbols.cursor = 0 }
+        }
+    }
+
+    func refreshCandidates() {
+        guard !raw.isEmpty, !partial else { return }
+        _ = api.highlight_candidate(id, 0)
+        rank(raw)
+    }
+
+    func ruleKey(_ index: Int) -> String? {
+        guard !privateMode, !IsSecureEventInputEnabled() else { return nil }
+        let state = snapshot
+        guard state.candidates.indices.contains(index), !transient.contains(state.candidates[index]),
+              let key = spelling(state.raw) else { return nil }
+        return (symbols.slots.contains(state.page * pageSize + index) ? "symbols:" : "") + key
     }
 
     private func choose(_ state: RimeSnapshot, index: Int, space: Bool) -> Bool {
         selection = nil
         guard state.candidates.indices.contains(index) else { return false }
         let position = state.page * pageSize + index
-        let key = spelling(state.raw)
-        if let symbol = symbols.symbol(at: position) {
-            guard let key else { return false }
+        let word = state.candidates[index]
+        let key = privateMode || transient.contains(word) ? nil : spelling(state.raw)
+        let symbol = symbols.slots.contains(position)
+        let underlying = symbol ? nil : native(symbols.textIndex(position))
+        if let underlying {
+            let accepted = space ? api.process_key(id, 0x20, 0) : api.select_candidate(id, underlying)
+            guard accepted != 0 else { return false }
+            resetOrder()
+            partial = !raw.isEmpty
+        } else {
             clear()
-            symbolCommit = ("symbols:" + key, symbol, position, "")
-            return true
+            addedCommit = word
         }
-        let underlying = native(symbols.textIndex(position))
-        let accepted = space ? api.process_key(id, 0x20, 0) : api.select_candidate(id, underlying)
-        guard accepted != 0 else { return false }
-        resetOrder()
-        partial = !raw.isEmpty
+        editCaret = nil
         if !partial, let key {
-            selection = (key, state.candidates[index], underlying, position != 0)
+            selection = ((symbol ? "symbols:" : "") + key, word, underlying ?? position,
+                         position != (symbol ? 2 : 0))
         }
         return true
     }
-
     static func prepare(completion: @escaping () -> Void) {
         guard !prepared else { completion(); return }
         prepared = true
@@ -166,6 +259,7 @@ final class RimeSession {
             // No deployment or model inference on startup. IMK can handle the
             // first key immediately after the server enters its run loop.
             SymbolSuggestions.load(from: shared)
+            SpellingModel.load(from: shared)
             isReady = TRInitialize(shared.path, user.path) != 0
         } catch { isReady = false }
         if !isReady { NSLog("Unable to initialize the Tactora input engine") }
@@ -174,6 +268,10 @@ final class RimeSession {
 
     init(pageSize: Int = IMEPreferences.appearance.pageSize) {
         self.pageSize = pageSize
+        let config = IMEOptions.load()
+        options = config
+        lexicon = InputLexicon(packs: config.packs)
+        privateMode = IsSecureEventInputEnabled()
         guard Self.isReady else { error = "输入引擎未就绪"; return }
         id = api.create_session()
         switchMode(IMEPreferences.mode)
@@ -181,13 +279,37 @@ final class RimeSession {
 
     deinit {
         if id != 0 { _ = api.destroy_session(id) }
+        if probe != 0 { _ = api.destroy_session(probe) }
+    }
+
+    func configure(options: IMEOptions, privateMode: Bool) {
+        if options.packs != self.options.packs { lexicon = InputLexicon(packs: options.packs) }
+        let changed = self.options != options
+        self.options = options
+        requestedPrivate = privateMode
+        if !updatePrivacy(), changed { refreshCandidates() }
+    }
+
+    // Personal dictionaries are disabled in the schema itself, not just by
+    // suppressing our own selection history. Discard stale highlighted text
+    // and rebuild from the raw keys when privacy changes mid-composition.
+    @discardableResult private func updatePrivacy() -> Bool {
+        let enabled = requestedPrivate || IsSecureEventInputEnabled()
+        guard privateMode != enabled, id != 0 else { return false }
+        privateMode = enabled
+        let current = partial ? "" : raw
+        clear()
+        pending = pending ?? schema
+        applyPending()
+        if !current.isEmpty, error == nil, api.set_input(id, current) != 0 { rank(current) }
+        return true
     }
 
     func switchMode(_ mode: IMEMode) {
         var name = mode == .light ? "ice" : "smart"
         if IMEPreferences.flypy { name += "_flypy" }
         if mode != .light && IMEModel.isInstalled { name += "_model" }
-        pending = schema == name ? nil : name
+        pending = schema == name && error == nil ? nil : name
         applyPending()
     }
 
@@ -197,27 +319,71 @@ final class RimeSession {
         guard let name = pending else { return }
         guard id != 0 else { error = "无法建立输入会话"; return }
         if let raw = api.get_input(id), raw.pointee != 0 { return }
-        guard api.select_schema(id, name) != 0 else { error = "输入方案不可用"; return }
+        guard api.select_schema(id, name + (privateMode ? "_private" : "")) != 0 else {
+            error = "输入方案不可用"
+            return
+        }
         api.set_option(id, "ascii_mode", 0)
+        api.set_option(id, "incognito_mode", privateMode ? 1 : 0)
         pending = nil
+        if probe != 0, schema != name {
+            _ = api.destroy_session(probe)
+            probe = 0
+        }
         resetOrder()
         partial = false
         schema = name
         error = nil
     }
 
+    /// Keeping a separate raw-key caret lets Rime rank the entire sentence,
+    /// including the suffix to the right of the insertion point.
+    func moveCaret(_ delta: Int) -> Bool {
+        let input = raw
+        guard !partial, !input.isEmpty, input.utf8.allSatisfy({ $0 < 128 }) else { return false }
+        let n = input.utf8.count
+        editCaret = min(n, max(0, (editCaret ?? n) + delta))
+        return true
+    }
+
+    private func edit(_ key: Int) -> Bool {
+        guard var caret = editCaret else { return false }
+        var bytes = Array(raw.utf8)
+        caret = min(caret, bytes.count)
+        switch key {
+        case 0xff08:
+            guard caret > 0 else { return true }
+            caret -= 1
+            bytes.remove(at: caret)
+        case 0xffff:
+            guard caret < bytes.count else { return true }
+            bytes.remove(at: caret)
+        case 97...122, 0x27:
+            bytes.insert(UInt8(key), at: caret)
+            caret += 1
+        default: return false
+        }
+        if bytes.isEmpty { clear(); return true }
+        let input = String(decoding: bytes, as: UTF8.self)
+        guard api.set_input(id, input) != 0 else { return false }
+        editCaret = caret
+        rank(input)
+        return true
+    }
+
     func process(_ key: Int) -> Bool {
+        updatePrivacy()
         applyPending()
         guard id != 0, error == nil, let value = Int32(exactly: key) else { return false }
+        if editCaret != nil && edit(key) { return true }
         if key == 0xff55 || key == 0xff56 {
             let state = snapshot
             let forward = key == 0xff56
             guard !state.candidates.isEmpty, forward ? !state.isLastPage : state.page > 0 else { return false }
-            // Keep the same slot on the adjacent page.
             let page = state.page + (forward ? 1 : -1)
             return move(to: page * pageSize + state.highlighted)
         }
-        if (!order.isEmpty || !symbols.items.isEmpty) && (key == 0xff52 || key == 0xff54) {
+        if (projected || !symbols.items.isEmpty) && (key == 0xff52 || key == 0xff54) {
             let state = snapshot
             let target = state.page * pageSize + state.highlighted + (key == 0xff52 ? -1 : 1)
             return move(to: target)
@@ -225,17 +391,17 @@ final class RimeSession {
         if key == 0x20 {
             let state = snapshot
             if !state.candidates.isEmpty { return choose(state, index: state.highlighted, space: true) }
+            if projected { return false }
         }
-        // Punctuation normally commits Rime's highlighted text. A virtual
-        // symbol has no Rime cursor, so confirm it first and let the same
-        // schema produce just the punctuation. Apostrophe splits syllables.
+        // Virtual text has no Rime cursor. Confirm it first, then let the same
+        // schema produce the punctuation. Apostrophe splits syllables.
         if symbols.cursor != nil, (33...126).contains(key), key != 0x27,
            !(65...90).contains(key), !(97...122).contains(key), !(48...57).contains(key) {
             let state = snapshot
             guard choose(state, index: state.highlighted, space: false) else { return false }
             let handled = api.process_key(id, value, 0) != 0
             let suffix = handled ? (takeNativeCommit() ?? "") : String(UnicodeScalar(key)!)
-            symbolCommit?.suffix = suffix
+            addedCommit?.append(suffix)
             return true
         }
         let previous = raw
@@ -244,6 +410,7 @@ final class RimeSession {
         if current.isEmpty {
             resetOrder()
             partial = false
+            editCaret = nil
         } else if current != previous {
             rank(current)
         }
@@ -251,7 +418,8 @@ final class RimeSession {
     }
 
     func select(_ indexOnPage: Int) -> Bool {
-        choose(snapshot, index: indexOnPage, space: false)
+        if updatePrivacy() { return false }
+        return choose(snapshot, index: indexOnPage, space: false)
     }
 
     func highlight(_ indexOnPage: Int) {
@@ -265,27 +433,22 @@ final class RimeSession {
         selection = nil
         resetOrder()
         partial = false
-        symbolCommit = nil
+        editCaret = nil
+        addedCommit = nil
         api.clear_composition(id)
-        _ = takeCommit()
+        _ = takeNativeCommit()
     }
 
     func takeCommit() -> String? {
-        defer { selection = nil }
-        if let chosen = symbolCommit {
-            symbolCommit = nil
-            if !IsSecureEventInputEnabled() {
-                ChoiceHistory.shared.record(chosen.word, spelling: chosen.spelling,
-                                            nativeIndex: chosen.position, corrected: chosen.position != 2)
-            }
-            return chosen.word + chosen.suffix
-        }
-        guard let committed = takeNativeCommit() else { return nil }
-        if let choice = selection, choice.word == committed, !IsSecureEventInputEnabled(),
-           committed.count <= 32, committed.unicodeScalars.allSatisfy({
+        defer { selection = nil; addedCommit = nil }
+        guard let committed = addedCommit ?? takeNativeCommit() else { return nil }
+        if let choice = selection, !privateMode, !IsSecureEventInputEnabled(),
+           choice.word == committed || addedCommit != nil,
+           choice.word.count <= 32, choice.spelling.hasPrefix("symbols:") ||
+           choice.word.unicodeScalars.allSatisfy({
                (0x3400...0x9fff).contains($0.value) || (65...90).contains($0.value) || (97...122).contains($0.value)
            }) {
-            ChoiceHistory.shared.record(committed, spelling: choice.spelling,
+            ChoiceHistory.shared.record(choice.word, spelling: choice.spelling,
                                         nativeIndex: choice.native, corrected: choice.corrected)
         }
         return committed
@@ -301,23 +464,24 @@ final class RimeSession {
 
     var snapshot: RimeSnapshot {
         var context = RimeContext()
-        guard id != 0, TRContext(id, &context) != 0 else { return RimeSnapshot() }
+        guard id != 0, error == nil, TRContext(id, &context) != 0 else { return RimeSnapshot() }
         defer { _ = api.free_context(&context) }
         let menu = context.menu
         var state = RimeSnapshot()
-        if let input = api.get_input(id) { state.raw = String(cString: input) }
+        state.raw = raw
         if let preedit = context.composition.preedit { state.preedit = String(cString: preedit) }
+        if let caret = editCaret {
+            state.preedit = state.raw
+            state.caret = min(caret, state.preedit.utf16.count)
+        }
         if let preview = context.commit_text_preview { state.commitPreview = String(cString: preview) }
-        guard menu.num_candidates > 0 else { return state }
-        // The bundled schemas are immutable. Project the actual Rime cursor
-        // onto the user's page grid, including when resizing mid-composition.
+        guard menu.num_candidates > 0 || !texts.isEmpty else { return state }
         let underlying = Int(menu.page_no) * Int(menu.page_size) + Int(menu.highlighted_candidate_index)
-        let textIndex = order.firstIndex(of: underlying) ?? underlying
+        let textIndex = projected ? texts.firstIndex { $0.native == underlying } ?? 0 : underlying
         let cursor = symbols.cursor ?? symbols.displayIndex(textIndex)
-        if let symbol = symbols.symbol(at: cursor) { state.commitPreview = symbol }
         state.page = cursor / pageSize
         state.highlighted = cursor % pageSize
-        if order.isEmpty, symbols.items.isEmpty, Int(menu.page_size) == pageSize, let items = menu.candidates {
+        if !projected, symbols.items.isEmpty, Int(menu.page_size) == pageSize, let items = menu.candidates {
             for i in 0..<Int(menu.num_candidates) {
                 if let text = items[i].text { state.candidates.append(String(cString: text)) }
             }
@@ -326,6 +490,9 @@ final class RimeSession {
             let display = candidates(at: state.page * pageSize, count: pageSize + 1)
             state.candidates = Array(display.prefix(pageSize))
             state.isLastPage = display.count <= pageSize
+        }
+        if symbols.cursor != nil, state.candidates.indices.contains(state.highlighted) {
+            state.commitPreview = state.candidates[state.highlighted]
         }
         return state
     }

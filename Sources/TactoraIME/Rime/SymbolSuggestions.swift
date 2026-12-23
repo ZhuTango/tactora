@@ -37,15 +37,21 @@ struct SymbolSuggestions {
         textIndex < Self.first ? textIndex : textIndex + items.count
     }
 
-    mutating func populate(input: String, words: [String], flypy: Bool, spelling: String) {
+    mutating func populate(input: String, words: [String], flypy: Bool, spelling: String,
+                           privateMode: Bool = false) {
         guard words.count >= Self.first else { return }
         let curated = SymbolLexicon.suggestions(input: input, words: words, flypy: flypy)
         let options = curated.isEmpty ? Self.emoji[words[0]] ?? [] : curated
         guard !options.isEmpty else { return }
-        let preferred = ChoiceHistory.shared.ranked("symbols:" + spelling)
+        let key = "symbols:" + spelling
+        let rules = privateMode ? [:] : ChoiceHistory.shared.rules(key)
+        let preferred = privateMode ? [] : ChoiceHistory.shared.ranked(key)
             .map(\.word).filter(options.contains)
+        let pinned = options.filter { rules[$0] == "pin" }
+        let normal = (preferred + options).filter { rules[$0] == nil }
+        let lowered = options.filter { rules[$0] == "lower" }
         var seen = Set(words)
-        for value in preferred + options where value.count == 1 && seen.insert(value).inserted {
+        for value in pinned + normal + lowered where value.count == 1 && seen.insert(value).inserted {
             // The mapping may include emoji from a newer Unicode version
             // than the OS. Avoid offering unassigned characters as boxes.
             guard value.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .unassigned }) else { continue }

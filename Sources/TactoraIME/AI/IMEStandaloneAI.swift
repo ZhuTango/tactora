@@ -51,7 +51,7 @@ enum IMEStandaloneAI {
         process.standardError = FileHandle.nullDevice
         let prompt = """
         <|im_start|>system
-        \(action.instructions)<|im_end|>
+        \(action.instructions(for: text))<|im_end|>
         <|im_start|>user
         \(text)<|im_end|>
         <|im_start|>assistant

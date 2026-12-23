@@ -5,7 +5,9 @@ ime_flags=(-target "$(uname -m)-apple-macos13.0" -swift-version 5
     -L "$ime_dist/lib" -lrime
     -Xlinker -needed_library -Xlinker "$ime_dist/lib/rime-plugins/librime-octagram.dylib"
     -Xlinker -rpath -Xlinker '@executable_path/../Frameworks')
-ime_sources=(Sources/ToolCore/IME{Preferences,Model,Artwork,CandidateView}.swift Sources/TactoraIME/{Rime,AI}/*.swift)
+ime_sources=(Sources/ToolCore/IME{Preferences,Model,Artwork,CandidateView,Options,History}.swift
+    Sources/ToolCore/{BoundedFileReader,QuickCalculator,QuickCurrency,QuickActionHighlightIndex,FileSearch}.swift
+    Sources/WallpaperApp/QuickInputActions.swift Sources/TactoraIME/{Rime,AI}/*.swift)
 for file in Sources/TactoraIME/Frontend/*.swift; do
     [[ "$file" == */main.swift ]] || ime_sources+=("$file")
 done

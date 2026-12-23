@@ -146,6 +146,7 @@ struct IMESettingsView: View {
     @State private var inputOptions = false
     @State private var sample = ""
     @State private var editingPhrases = false
+    @State private var advanced = false
 
     private var activation: String {
         if store.installing { return imeText("正在校验并安装…", "Verifying and installing…") }
@@ -348,6 +349,10 @@ struct IMESettingsView: View {
                     .disabled(store.installing).accessibilityIdentifier("ime.quickEnable")
             }
             if store.installing { ProgressView().controlSize(.small) }
+            Button(imeText("输入增强", "Enhance")) { advanced = true }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("ime.advanced")
+                .sheet(isPresented: $advanced) { IMEAdvancedSettings() }
             Button(imeText("自定义短语…", "Phrases…")) { editingPhrases = true }
                 .accessibilityIdentifier("ime.phrases")
                 .sheet(isPresented: $editingPhrases) { IMEPhraseEditor() }

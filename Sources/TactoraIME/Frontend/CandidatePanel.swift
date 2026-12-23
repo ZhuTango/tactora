@@ -13,10 +13,12 @@ extension IMEMode {
 }
 
 enum IMEFeedback {
-    case pending, preview(String), error(String)
+    case pending, preview(String), error(String), hint(String), suggestion(String)
 
     var hint: String {
         switch self {
+        case .suggestion: return useEnglish ? "Tab to accept    Esc to dismiss" : "Tab 采用    Esc 收起"
+        case .hint(let hint): return hint
         case .pending: return useEnglish ? "Processing locally   Esc to cancel" : "正在本地处理   Esc 取消"
         case .preview: return useEnglish ? "Space to insert   Esc to cancel" : "空格或回车上屏   Esc 返回"
         case let .error(description): return description
@@ -29,6 +31,9 @@ final class CandidatePanel: NSPanel {
     private let surface = IMECandidateView()
     private var languageTimer: Timer?
     var candidateRows: [[Int]] { surface.candidateRows }
+    var onAction: ((Int, String) -> Void)? {
+        didSet { surface.onAction = onAction }
+    }
     var onSelect: ((Int) -> Void)?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -84,6 +89,7 @@ final class CandidatePanel: NSPanel {
         var preview: String?
         var isError = false
         if case .preview(let text) = feedback { preview = text }
+        if case .suggestion(let text) = feedback { preview = text }
         if case .error = feedback { isError = true }
         let size = surface.render(words: state.candidates.isEmpty ? [state.raw] : state.candidates,
                                   highlighted: state.highlighted, page: state.page,

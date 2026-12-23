@@ -15,6 +15,9 @@ enum IMEOfficialArtwork {
               sha256: "72d264b680076e53c70262149f5b94c8b71dde1a15b01c8857be24101c20b8df")
     ]
 
+    private static let wallpaper = Asset(name: "changli-4c909364.png", byteCount: 985_781,
+        sha256: "4c9093641d227328715a56a9a24c04bf4fe736dc01c7efedc3d4772d88b31e2c")
+
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
@@ -23,7 +26,7 @@ enum IMEOfficialArtwork {
         }
     }
 
-    static func fetch() async throws {
+    static func fetch(wallpaperOnly: Bool = false) async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 35
@@ -35,7 +38,7 @@ enum IMEOfficialArtwork {
 
         let directory = IMEPreferences.root.appendingPathComponent("Artwork", isDirectory: true)
         var verified: [(URL, Data)] = []
-        for asset in assets {
+        for asset in wallpaperOnly ? [wallpaper] : assets {
             try Task.checkCancellation()
             let data = try await download(asset, using: session)
             verified.append((directory.appendingPathComponent(asset.name), data))

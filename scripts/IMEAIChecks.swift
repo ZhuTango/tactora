@@ -135,7 +135,10 @@ struct IMEAIChecks {
         if CommandLine.arguments.count >= 3, ["--ollama", "--auto", "--standalone"].contains(CommandLine.arguments[1]) {
             let model = CommandLine.arguments[2]
             for (action, text) in [(IMEAIAction.translate, "今天下午三点开会。"), (.correct, "今天天汽很好。"),
-                                   (.polish, "麻烦你就是明天上午把报告给我发一下。")] {
+                                   (.polish, "麻烦你就是明天上午把报告给我发一下。"),
+                                   (.translate, "See you tomorrow."), (.continueText, "今天下午开会，"),
+                                   (.replyBrief,"你收到文件了吗？"), (.replyFormal,"请安排一下明天的会议。"),
+                                   (.replySoft,"方便今天发给我吗？")] {
                 do {
                     let result: String
                     if CommandLine.arguments[1] == "--standalone" {

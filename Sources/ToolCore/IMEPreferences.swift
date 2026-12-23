@@ -108,7 +108,39 @@ enum IMESkin: String, CaseIterable, Codable {
 }
 
 enum IMEChangli: String, CaseIterable {
-    case portrait, studio, flame, moon, snow
+    case portrait, studio, ink, flame, moon, snow
+}
+
+enum IMETone: String, Codable { case original, automatic, light, dark }
+
+struct IMEColorPair: Codable, Equatable {
+    var background: Int?
+    var highlight: Int?
+}
+
+/// Store editor overrides separately for each skin. A photo is a local,
+/// generated identifier, never a user path that the input source opens.
+struct IMEArtOptions: Codable, Equatable {
+    var tone = IMETone.original
+    var day = IMEColorPair()
+    var night = IMEColorPair()
+    var photo: UUID?
+    var sampledColor: Int?
+    var zoom = 100
+    var horizontal = 0
+    var vertical = 0
+    var width = 100
+    var opacity = 100
+
+    var normalized: Self {
+        var result = self
+        result.zoom = min(240, max(65, zoom))
+        result.horizontal = min(100, max(-100, horizontal))
+        result.vertical = min(100, max(-100, vertical))
+        result.width = min(150, max(60, width))
+        result.opacity = min(100, max(0, opacity))
+        return result
+    }
 }
 
 enum IMESpacing: String, CaseIterable, Codable {
@@ -134,6 +166,28 @@ enum IMEAIShortcuts: String, Codable, CaseIterable {
 }
 
 struct IMEAppearance: Codable, Equatable {
+    // Optional keys preserve layouts saved by previous versions.
+    private var quiet: Bool?
+    private var staticSelection: Bool?
+    private var artworkOptions: [String: IMEArtOptions]?
+    var minimal: Bool {
+        get { quiet ?? false }
+        set { quiet = newValue ? true : nil }
+    }
+    var motion: Bool {
+        get { staticSelection != true }
+        set { staticSelection = newValue ? nil : true }
+    }
+    var artOptions: IMEArtOptions {
+        get { artworkOptions?[skin.rawValue]?.normalized ?? IMEArtOptions() }
+        set {
+            var options = artworkOptions ?? [:]
+            let normalized = newValue.normalized
+            options[skin.rawValue] = normalized == IMEArtOptions() ? nil : normalized
+            artworkOptions = options.isEmpty ? nil : options
+        }
+    }
+
     // Decode preferences written before AI shortcut selection was introduced.
     private var shortcutSelection: IMEAIShortcuts?
     var aiShortcuts: IMEAIShortcuts {

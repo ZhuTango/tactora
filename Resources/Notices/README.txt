@@ -41,7 +41,7 @@ libyaml-0.2.5.tar.gz is the separate parser source for scripts/proxy-flags.sh.
 
 Rime dictionaries
 
-Edit the input/ice and input/wanxiang source tables or the schema templates
+Edit the input/ice, input/stroke and input/wanxiang tables or the schema templates
 in Resources/InputMethod/Rime before rebuilding. The command below uses
 Python 3 on macOS, the standard tar utility and the pinned macOS librime
 deployer. It downloads and checks the deployer on the first run. The inputs
@@ -56,7 +56,7 @@ recipe = runpy.run_path('scripts/prepare-ime.py')
 deployer = recipe['fetch']('rime.tar.bz2')
 with tempfile.TemporaryDirectory() as d:
     work = Path(d)
-    for name in ('ice', 'wanxiang'):
+    for name in ('ice', 'stroke', 'wanxiang'):
         shutil.copytree(Path('input') / name, work / name)
     (work / 'rime').mkdir()
     subprocess.run(['tar', '-xf', deployer, '-C', work / 'rime'], check=True)
@@ -66,4 +66,6 @@ PY
 
 The generated tables appear in rebuilt-dictionaries/. Use a new
 output directory for each run. See input/ice/LICENSE for the Rime Ice GPL
-terms and input/wanxiang/README.md for the Wanxiang CC BY 4.0 attribution.
+terms, input/stroke/LICENSE and input/stroke/AUTHORS for Rime Stroke LGPL
+terms and credits, and input/wanxiang/README.md for the Wanxiang CC BY 4.0
+attribution.

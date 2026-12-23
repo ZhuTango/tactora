@@ -23,6 +23,13 @@ private final class ArtworkSheet: NSView {
 
         var scenes: [IMEChangli] = [.flame, .moon, .snow]
         if env["IME_OFFICIAL_ART_DIR"]?.isEmpty == false { scenes += [.portrait, .studio] }
+        if let path = env["IME_OFFICIAL_ART_DIR"], !path.isEmpty, let name = IMEChangli.ink.officialFile {
+            let source = URL(fileURLWithPath: path).appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: source.path) {
+                try FileManager.default.copyItem(at: source, to: IMEPreferences.root.appendingPathComponent("Artwork/" + name))
+                scenes.append(.ink)
+            }
+        }
         var styles = scenes.map { scene in
             var style = IMEAppearance()
             style.skin = .changli
@@ -41,6 +48,7 @@ private final class ArtworkSheet: NSView {
 
         let output = env["IME_PREVIEW"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
         if let output { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
+        try checkStudio(output)
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             NSApp.appearance = NSAppearance(named: appearance)
             let suffix = appearance == .darkAqua ? "" : "-light"
@@ -51,6 +59,98 @@ private final class ArtworkSheet: NSView {
         }
         print("PASS: \(styles.count) native themes in light and dark, compact 9×1 and paged 4×2 at 2×")
         print("PASS: stable highlights, optional numbers, page visibility, long-word wrapping and clicks")
+    }
+
+    private static func checkStudio(_ output: URL?) throws {
+        var style = IMEAppearance()
+        style.skin = .changli
+        let normal = panel(style, grid: false)
+        style.motion = false
+        style.minimal = true
+        let quiet = IMECandidateView()
+        let compact = quiet.render(words: compactWords, highlighted: 2, style: style, available: available)
+        style.minimal = false
+        let full = quiet.render(words: compactWords, highlighted: 2, style: style, available: available)
+        precondition(compact.width < full.width && compact.height < full.height)
+        precondition(quiet.subviews.allSatisfy { quiet.bounds.contains($0.frame) })
+
+        var actions: [String] = []
+        let right = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                        windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+        let button = controls(normal)[3]
+        precondition(button.menu(for: right) == nil)
+        normal.onAction = { index, action in
+            precondition(index == 3)
+            actions.append(action)
+        }
+        let menu = button.menu(for: right)!
+        for (index, item) in menu.items.enumerated() where !item.isSeparatorItem {
+            menu.performActionForItem(at: index)
+        }
+        precondition(actions == ["pin", "lower", "hide", "phrase", "copy", "lookup"])
+        normal.onAction = nil
+        precondition(button.menu(for: right) == nil)
+
+        let photo = try IMEPhoto.read(URL(fileURLWithPath: "Resources/InputMethod/Artwork/Ocean.png"))
+        precondition(!FileManager.default.fileExists(atPath: IMEPhoto.url(photo.id).path))
+        let image = NSImage(data: photo.data)!
+        precondition(max(image.size.width, image.size.height) <= 1600)
+        precondition(!String(decoding: photo.data, as: UTF8.self).contains("Resources/InputMethod/Artwork"))
+        try photo.save()
+        style.artOptions.photo = photo.id
+        style.artOptions.sampledColor = photo.color
+        style.artOptions.tone = .automatic
+        style.artOptions.zoom = 6000
+        style.artOptions.vertical = -199
+        style.artOptions.width = 500
+        style.artOptions.opacity = 150
+        precondition(style.artOptions.zoom == 240 && style.artOptions.vertical == -100)
+        precondition(style.artOptions.width == 150 && style.artOptions.opacity == 100)
+        style.artOptions.zoom = 132
+        style.artOptions.vertical = 10
+        style.artOptions.width = 110
+        style.artOptions.horizontal = 23
+        style.artOptions.opacity = 91
+        precondition(IMEArtwork(style).image(for: .panel) != nil)
+        style.skin = .system
+        precondition(style.artOptions == IMEArtOptions())
+        style.skin = .changli
+        IMEPreferences.appearance = style
+        precondition(IMEPreferences.appearance == style && style.artOptions.photo == photo.id)
+        precondition(IMEPalette(style, dark: true).background.imeRGB != IMEPalette(style, dark: false).background.imeRGB)
+
+        for color in [0, 0xffffff, 0xff0000, 0x007aff, 0xffff00, 0x737373, 0x757575, 0x777777, 0x7e8081] {
+            var test = style
+            test.artOptions.night.background = color
+            test.artOptions.night.highlight = color
+            let palette = IMEPalette(test, dark: true)
+            precondition(palette.text.imeContrast(palette.background) >= 4.5)
+            precondition(palette.secondary.imeContrast(palette.end) >= 4.5)
+            precondition(palette.selected.imeContrast(palette.highlight) >= 4.5)
+        }
+        func example(_ choice: IMEAppearance) -> IMECandidateView {
+            var draft = choice
+            draft.pageSize = 9
+            draft.perRow = 9
+            draft.fontSize = 13
+            draft.spacing = .compact
+            let view = IMECandidateView()
+            view.render(words: words, highlighted: 0, style: draft, available: available)
+            precondition(view.candidateRows == [Array(0..<9)])
+            return view
+        }
+        var scenes = [normal]
+        var minimal = style
+        minimal.artOptions = IMEArtOptions()
+        minimal.minimal = true
+        scenes.append(example(minimal))
+        for tone in [IMETone.light, .dark] {
+            style.artOptions.tone = tone
+            scenes.append(example(style))
+            style.artOptions.horizontal = -54
+        }
+        try capture(scenes, columns: 1, file: output?.appendingPathComponent("studio-modes.png"))
+        print("PASS: isolated local image sampling, crop limits, night and day colors, contrast, minimal mode and all six context actions")
     }
 
     private static func controls(_ view: IMECandidateView, page: Int? = nil) -> [NSButton] {

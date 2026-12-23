@@ -14,10 +14,22 @@ https://github.com/iDvel/rime-ice/tree/a324536f15d62f0f46315c4ee93f58d01d294342
 Tactora adapted the full-pinyin and Flypy spelling rules for the bundled
 schemas and compiled the Chinese and English tables in December 2026.
 It also includes the unmodified opencc/emoji.txt Chinese emoji mappings.
+We derive spelling, syllable frequencies, abbreviations and English lookup
+data from the bundled dictionaries. The component lookup table uses
+radical_pinyin.dict.yaml from Rime Ice, based on mirtlecn's work at
+https://github.com/mirtlecn/rime_radical_pinyin. Full spellings are joined
+and component initials are added for abbreviated lookups.
 The app uses its own candidate window and key bindings. See the source
 dictionary headers for individual contributions, including the vocabulary
 derived from Tencent AI Lab Chinese Embedding by Huandeep and contributors.
 https://github.com/iDvel/rime-ice/issues/24
+
+五筆畫 (Rime Stroke), 四季的風, 雪齋, Kunki Chou and 宋天
+https://github.com/rime/rime-stroke/tree/f82e1d854e8bed022a743e6bbdeb798b6193ce07
+LGPL-3.0. See Rime/build/stroke-LICENSE.txt and stroke-AUTHORS.txt.
+In December 2026 Tactora grouped characters from stroke.dict.yaml by stroke
+sequence, ordered by local dictionary frequency. The table is distributed
+as a separate text file. The original table is included in the source asset.
 
 万象拼音 (Wanxiang), amzxyz and contributors
 CC BY 4.0 https://creativecommons.org/licenses/by/4.0/

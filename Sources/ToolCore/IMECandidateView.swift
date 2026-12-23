@@ -1,9 +1,69 @@
 import AppKit
 
+/// Only the glow moves. Selection, text color, hit targets and the word
+/// committed by Space all change immediately on the original key event.
+private final class IMESelectionGlow: NSView {
+    var color = NSColor.clear
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 6), xRadius: 9, yRadius: 9)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowBlurRadius = 5
+        shadow.shadowOffset = .zero
+        shadow.shadowColor = color.withAlphaComponent(0.55)
+        shadow.set()
+        color.withAlphaComponent(0.42).setStroke()
+        shape.lineWidth = 2
+        shape.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+        let clear = color.withAlphaComponent(0)
+        NSGradient(colors: [clear, color, clear])?.draw(
+            in: NSRect(x: 5, y: 2, width: bounds.width - 10, height: 1.5), angle: 0)
+    }
+}
+
 private final class IMECandidateButton: NSButton {
     var palette = IMEPalette(.system)
     var skin = IMESkin.system
     var selected = false
+    var minimal = false
+    var keycap = false
+    private var surface: IMECandidateView? { superview as? IMECandidateView }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard surface?.onAction != nil else { return nil }
+        let menu = NSMenu()
+        let english = Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true
+        let actions = [
+            ("pin", "置顶", "Pin to top", "pin"),
+            ("lower", "降低排序", "Move down", "arrow.down"),
+            ("hide", "隐藏此候选", "Hide candidate", "eye.slash"),
+            ("phrase", "添加到自定义短语", "Add to phrases", "text.badge.plus"),
+            ("copy", "复制", "Copy", "doc.on.doc"),
+            ("lookup", "查询词典", "Look up", "book")
+        ]
+        for (key, zh, en, icon) in actions {
+            if key == "phrase" { menu.addItem(.separator()) }
+            let item = NSMenuItem(title: english ? en : zh, action: #selector(performMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu = menu(for: event) else { return }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @objc private func performMenuAction(_ item: NSMenuItem) {
+        guard let action = item.representedObject as? String else { return }
+        surface?.onAction?(tag, action)
+    }
+
     private var hover = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
@@ -21,7 +81,7 @@ private final class IMECandidateButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let radius: CGFloat
-        switch skin {
+        switch minimal ? .system : skin {
         case .changli: radius = 8
         case .bamboo: radius = 4
         case .ocean, .sakura: radius = bounds.height / 2
@@ -30,7 +90,7 @@ private final class IMECandidateButton: NSButton {
         }
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
         if selected {
-            if skin == .changli {
+            if skin == .changli && !minimal {
                 // Lacquered edge and offset facets echo the portrait's gilded feathers.
                 let gleam = palette.selected.brightnessComponent < 0.5
                     ? palette.highlight.blended(withFraction: 0.65, of: .white) : palette.highlight
@@ -45,12 +105,18 @@ private final class IMECandidateButton: NSButton {
                 palette.selected.withAlphaComponent(0.15).setFill()
                 facet.fill()
                 NSGraphicsContext.restoreGraphicsState()
-                palette.accent.withAlphaComponent(0.88).setStroke()
+                palette.highlight.imeMix(palette.selected, 0.10).setStroke()
                 shape.lineWidth = 1
                 shape.stroke()
             } else {
-                palette.highlight.setFill()
-                shape.fill()
+                if minimal || skin == .system {
+                    palette.highlight.setFill()
+                    shape.fill()
+                } else {
+                    let gleam = palette.highlight.imeMix(palette.selected.imeRGB == 0xffffff ? .black : .white, 0.14)
+                    let edge = gleam.imeContrast(palette.selected) > 4.6 ? gleam : palette.highlight
+                    NSGradient(starting: edge, ending: palette.highlight)?.draw(in: shape, angle: -62)
+                }
             }
         }
         if hover || isHighlighted {
@@ -59,6 +125,15 @@ private final class IMECandidateButton: NSButton {
         }
         let size = attributedTitle.size()
         let inset = max(4, floor((bounds.width - size.width) / 2))
+        if keycap {
+            // Tie the number to its actual hotkey, only on the active word.
+            let digit = attributedTitle.attributedSubstring(from: NSRange(location: 0, length: 1)).size()
+            let capHeight = min(bounds.height - 6, ceil(digit.height) + 3)
+            let cap = NSRect(x: inset - 3, y: floor((bounds.height - capHeight) / 2),
+                             width: ceil(digit.width) + 6, height: capHeight)
+            palette.selected.setFill()
+            NSBezierPath(roundedRect: cap, xRadius: 4, yRadius: 4).fill()
+        }
         attributedTitle.draw(with: NSRect(x: inset, y: floor((bounds.height - size.height) / 2),
                                           width: bounds.width - 2 * inset, height: ceil(size.height) + 1),
                              options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
@@ -69,6 +144,38 @@ private final class IMECandidateButton: NSButton {
 final class IMECandidateView: NSView {
     override var isFlipped: Bool { true }
     var onSelect: ((Int) -> Void)?
+    var onAction: ((Int, String) -> Void)?
+    private var renderedStyle = IMEAppearance()
+    private var renderedPage = 0
+    private var glow: IMESelectionGlow?
+    private var night: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        guard !subviews.isEmpty else { return }
+        palette = IMEPalette(renderedStyle, dark: night)
+        glow?.color = palette.highlight
+        glow?.needsDisplay = true
+        for child in subviews {
+            if let button = child as? IMECandidateButton {
+                button.palette = palette
+                let title = NSMutableAttributedString(attributedString: button.attributedTitle)
+                title.addAttribute(.foregroundColor, value: button.selected ? palette.selected : palette.text,
+                                   range: NSRange(location: 0, length: title.length))
+                if renderedStyle.showNumbers && (!button.selected || button.keycap) {
+                    title.addAttribute(.foregroundColor, value: button.keycap ? palette.highlight : palette.secondary,
+                                       range: NSRange(location: 0, length: min(title.length, String(button.tag + 1).count)))
+                }
+                button.attributedTitle = title
+                button.needsDisplay = true
+            } else if let label = child as? NSTextField {
+                label.textColor = label.frame.intersects(pageFrame) ? palette.secondary : palette.text
+            } else if let scroll = child as? NSScrollView, let text = scroll.documentView as? NSTextField {
+                text.textColor = palette.text
+            }
+        }
+        needsDisplay = true
+    }
     private(set) var candidateRows: [[Int]] = []
     private var palette = IMEPalette(.system)
     private var artwork = IMEArtwork(.system, .flame)
@@ -76,13 +183,14 @@ final class IMECandidateView: NSView {
     private var pageFrame: NSRect = .zero
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = min(12, bounds.height * 0.28)
+        let radius = min(renderedStyle.minimal ? 9 : 14, bounds.height * 0.31)
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
         outline.addClip()
         let edge = bounds.width - artWidth
-        let phoenix = artwork.skin == .changli
-        let middle = palette.background.blended(withFraction: phoenix ? 0.34 : 0.6, of: palette.end) ?? palette.background
-        NSGradient(colors: [palette.background, middle, palette.end], atLocations: [0, 0.61, 1],
+        let phoenix = !renderedStyle.minimal && artwork.skin == .changli && artwork.options.photo == nil
+        let end = renderedStyle.minimal ? palette.background : palette.end
+        let middle = palette.background.blended(withFraction: phoenix ? 0.34 : 0.6, of: end) ?? palette.background
+        NSGradient(colors: [palette.background, middle, end], atLocations: [0, 0.61, 1],
                    colorSpace: .sRGB)?.draw(from: .zero, to: NSPoint(x: max(1, edge - artWidth * 0.35 - 1), y: 0),
                                              options: .drawsAfterEndingLocation)
         if artWidth > 0 {
@@ -173,12 +281,14 @@ final class IMECandidateView: NSView {
         candidateRows.removeAll(keepingCapacity: true)
         pageFrame = .zero
         artWidth = 0
+        glow = nil
     }
 
     func renderLanguage(_ text: String, style: IMEAppearance) -> NSSize {
         clear()
-        palette = IMEPalette(style.skin, style.changli)
-        artwork = IMEArtwork(style.skin, style.changli)
+        renderedStyle = style
+        palette = IMEPalette(style, dark: night)
+        artwork = IMEArtwork(style)
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 15, weight: .semibold)
         label.textColor = palette.text
@@ -195,18 +305,24 @@ final class IMECandidateView: NSView {
     @discardableResult
     func render(words: [String], highlighted: Int, page: Int = 0, hint: String = "",
                 isError: Bool = false, preview: String? = nil, style: IMEAppearance, available: NSSize) -> NSSize {
+        let animate = style.motion && !style.minimal && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let previous = animate && window != nil && style == renderedStyle && renderedPage == page
+            && glow != nil && subviews.compactMap({ ($0 as? NSButton)?.toolTip }) == words ? glow?.frame : nil
         clear()
-        palette = IMEPalette(style.skin, style.changli)
-        artwork = IMEArtwork(style.skin, style.changli)
+        renderedStyle = style
+        renderedPage = page
+        palette = IMEPalette(style, dark: night)
+        artwork = IMEArtwork(style)
         let font = CGFloat(style.fontSize)
         let spacing: CGFloat = style.spacing == .regular ? 0 : (style.spacing == .compact ? -4 : 5)
-        let margin: CGFloat = 7
-        let rowHeight = font + 20 + spacing
+        let margin: CGFloat = style.minimal ? 4 : 7
+        let rowHeight = font + (style.minimal ? 17 : 20) + spacing
         let gap: CGFloat = 2
-        let illustrated = style.skin != .system && style.showPortrait && available.width >= 310 && preview == nil
+        let illustrated = !style.minimal && (style.skin != .system || artwork.options.photo != nil)
+            && style.showPortrait && artwork.options.opacity > 0 && available.width >= 310 && preview == nil
         let maxWidth = min(780, available.width)
-        let preferred: CGFloat = words.count > style.perRow || !hint.isEmpty ? 138 : 108
-        artWidth = illustrated ? min(preferred, floor(maxWidth * 0.28)) : 0
+        let preferred: CGFloat = words.count > style.perRow || !hint.isEmpty ? 142 : 118
+        artWidth = illustrated ? min(floor(preferred * CGFloat(artwork.options.width) / 100), floor(maxWidth * 0.30)) : 0
         let pageText = page > 0 && style.showHeader && preview == nil ? String(page + 1) : ""
         let pageWidth: CGFloat = pageText.isEmpty ? 0 : CGFloat(max(1, pageText.count)) * 8 + 19
         let limit = max(60, maxWidth - 2 * margin - artWidth - pageWidth)
@@ -247,12 +363,14 @@ final class IMECandidateView: NSView {
                 item.setButtonType(.momentaryChange)
                 item.palette = palette
                 item.skin = style.skin
+                item.minimal = style.minimal
+                item.keycap = selected && !style.minimal && style.showNumbers && offset < 9
                 item.selected = selected
                 item.setAccessibilityValue(selected ? 1 : 0)
                 let title = NSMutableAttributedString()
                 if style.showNumbers {
                     title.append(NSAttributedString(string: "\(offset + 1)  ", attributes: [
-                        .foregroundColor: selected ? palette.selected : palette.secondary,
+                        .foregroundColor: item.keycap ? palette.highlight : (selected ? palette.selected : palette.secondary),
                         .font: NSFont.monospacedDigitSystemFont(ofSize: max(10.5, font * 0.70), weight: .semibold)
                     ]))
                 }
@@ -272,6 +390,22 @@ final class IMECandidateView: NSView {
                 item.lineBreakMode = .byTruncatingTail
                 item.toolTip = word
                 item.setAccessibilityLabel("\(offset + 1)  \(word)")
+                if selected && !style.minimal {
+                    let destination = item.frame.insetBy(dx: -5, dy: -5)
+                    let light = IMESelectionGlow(frame: previous ?? destination)
+                    light.color = palette.highlight
+                    light.setAccessibilityElement(false)
+                    addSubview(light, positioned: .below, relativeTo: nil)
+                    glow = light
+                    if let previous, previous != destination {
+                        light.wantsLayer = true
+                        NSAnimationContext.runAnimationGroup { context in
+                            context.duration = 0.14
+                            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                            light.animator().frame = destination
+                        }
+                    }
+                }
                 addSubview(item)
                 width = max(width, x + itemWidth)
                 x += itemWidth + gap
