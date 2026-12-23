@@ -25,9 +25,26 @@ struct IMEPalette {
             background = .windowBackgroundColor
             end = .controlBackgroundColor
             text = .labelColor
-            secondary = .secondaryLabelColor
-            highlight = .controlAccentColor
-            selected = .alternateSelectedControlTextColor
+            secondary = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                return NSColor(srgbRed: dark ? 0.76 : 0.31, green: dark ? 0.77 : 0.32,
+                               blue: dark ? 0.80 : 0.36, alpha: 1)
+            }
+            // A user-selected accent can be anything from yellow to graphite.
+            // Pick the higher-contrast foreground for the actual fill.
+            let tint = (NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue)
+            func linear(_ c: CGFloat) -> CGFloat {
+                c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            let luminance = 0.2126 * linear(tint.redComponent) + 0.7152 * linear(tint.greenComponent)
+                + 0.0722 * linear(tint.blueComponent)
+            if (0.18...0.31).contains(luminance) {
+                highlight = tint.blended(withFraction: 0.26, of: .black) ?? tint
+                selected = .white
+            } else {
+                highlight = tint
+                selected = luminance > 0.31 ? .black : .white
+            }
             accent = .controlAccentColor
             return
         case .changli:
@@ -35,7 +52,7 @@ struct IMEPalette {
             case .moon: colors = (0x111828, 0x263555, 0xfff9f2, 0xcad8ff, 0xabbfff, 0x161e3c, 0xffd396)
             case .snow: colors = (0xfffbf6, 0xf7e4de, 0x411b26, 0x894339, 0xaa2832, 0xfffbef, 0xb84930)
             case .studio: colors = (0xf9f5eb, 0xddd7ca, 0x321f1c, 0x754432, 0x752b24, 0xfffae2, 0xa9401f)
-            default: colors = (0x210f17, 0x531822, 0xfff7eb, 0xffcf9e, 0xb42629, 0xfffbea, 0xffc171)
+            default: colors = (0x190f19, 0x601926, 0xfff8ef, 0xfbc398, 0xffc17a, 0x511923, 0xffc878)
             }
         case .bamboo: colors = (0xf6f6e8, 0xd7e8db, 0x132f2c, 0x336555, 0x125445, 0xffffef, 0x317661)
         case .ocean: colors = (0xf9fcfd, 0xcfeef3, 0x082d48, 0x166088, 0x006698, 0xffffff, 0x08719b)
@@ -136,10 +153,10 @@ struct IMEArtwork {
         var relativeHeight: CGFloat = 1
         if portrait {
             focus = NSPoint(x: 0.515, y: 0.103)
-            relativeHeight = banner ? 3.65 : 5.65
+            relativeHeight = banner ? 3.65 : (panel && rect.width > rect.height * 2.5 ? 6.65 : 5.65)
         } else if studio {
             focus = NSPoint(x: 0.50, y: 0.177)
-            relativeHeight = banner ? 2.8 : 4.85
+            relativeHeight = banner ? 2.8 : (panel && rect.width > rect.height * 2.5 ? 5.55 : 4.85)
         } else if skin == .changli {
             focus.x = variant == .moon ? 0.71 : 0.65
         }
@@ -161,10 +178,9 @@ struct IMEArtwork {
                      operation: .sourceOver, fraction: 0.52, respectFlipped: true, hints: nil)
     }
 
-    /// Quiet, theme-specific details live only in the free space between
-    /// the mode and the page counter. They never sit behind selectable text.
+    /// Draw just inside the feathered transition to the artwork.
     func drawDetail(in area: NSRect, color: NSColor) {
-        guard area.width > 52, skin != .system else { return }
+        guard area.width > 32, skin != .system else { return }
         let length = min(area.width, 184)
         let x = area.maxX - length
         func point(_ t: CGFloat, _ y: CGFloat) -> NSPoint {

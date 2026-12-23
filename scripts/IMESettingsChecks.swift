@@ -180,7 +180,7 @@ struct IMESettingsChecks {
                 test.fontSize = 26
                 test.spacing = .spacious
                 let size = view.render(words: ["长离","常理","厂里","昌黎","常例","常礼","长立","场里",String(repeating: "词", count: 128)],
-                                       highlighted: 8, header: "轻量 · 雾凇拼音", page: "第 2 页",
+                                       highlighted: 8, page: 1,
                                        style: test, available: NSSize(width: 374, height: 600))
                 precondition(size.width <= 374 && size.height <= 600)
                 precondition(view.candidateRows.flatMap { $0 } == Array(0..<9))

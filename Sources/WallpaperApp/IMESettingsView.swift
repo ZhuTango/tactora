@@ -397,8 +397,7 @@ struct IMESettingsView: View {
                     if inputOptions {
                         input
                     } else {
-                        IMEAppearanceSettings(style: Binding(get: { store.appearance }, set: { store.saveAppearance($0) }),
-                                              mode: store.mode)
+                        IMEAppearanceSettings(style: Binding(get: { store.appearance }, set: { store.saveAppearance($0) }))
                     }
                     Divider()
                     HStack {

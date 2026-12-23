@@ -155,6 +155,7 @@ struct IMEAppearance: Codable, Equatable {
     var fontSize = 17
     var spacing = IMESpacing.regular
     var showNumbers = true
+    // Preserve the stored key. Only show the compact page marker after page one.
     var showHeader = true
     var showPortrait = true
     var anglePaging = true

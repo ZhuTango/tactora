@@ -27,6 +27,7 @@ enum IMEFeedback {
 // Keep the insertion point in the client app when a candidate is clicked.
 final class CandidatePanel: NSPanel {
     private let surface = IMECandidateView()
+    private var languageTimer: Timer?
     var candidateRows: [[Int]] { surface.candidateRows }
     var onSelect: ((Int) -> Void)?
     override var canBecomeKey: Bool { false }
@@ -46,31 +47,62 @@ final class CandidatePanel: NSPanel {
         contentView = surface
     }
 
+    private func cancelLanguageHint() {
+        languageTimer?.invalidate()
+        languageTimer = nil
+        ignoresMouseEvents = false
+    }
+
     func dismiss() {
+        cancelLanguageHint()
         orderOut(nil)
         // Reuse the window without retaining the previous text or AI preview.
         surface.clear()
     }
 
+    // Reuse the same non-activating window. A new composition must cancel
+    // the pending dismissal before it replaces the language indicator.
+    func showLanguage(english: Bool, caret: NSRect, clientLevel: Int, appearance: IMEAppearance) {
+        cancelLanguageHint()
+        guard let (safe, anchor) = placement(caret, clientLevel) else { return }
+        ignoresMouseEvents = true
+        let label = english ? "EN" : "中"
+        surface.setAccessibilityLabel(label)
+        let size = surface.renderLanguage(label, style: appearance)
+        present(size, anchor, safe)
+        languageTimer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: false) { [weak self] _ in
+            self?.dismiss()
+        }
+    }
+
     func display(_ state: RimeSnapshot, mode: IMEMode, feedback: IMEFeedback?, caret: NSRect, clientLevel: Int,
                  appearance: IMEAppearance = .init()) {
-        let screens = NSScreen.screens
-        let near = screens.first { $0.frame.contains(caret.origin) && caret != .zero }
-        let mouse = NSEvent.mouseLocation
-        guard let screen = near ?? screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
-        let anchor = near != nil ? caret : NSRect(origin: mouse, size: .zero)
-        let safe = screen.visibleFrame.insetBy(dx: 6, dy: 6)
-        level = .init(rawValue: max(NSWindow.Level.popUpMenu.rawValue, min(NSWindow.Level.screenSaver.rawValue, clientLevel + 1)))
-        let page = state.page == 0 && state.isLastPage ? "" :
-            (useEnglish ? "Page \(state.page + 1)" : "第 \(state.page + 1) 页")
-        let hint = feedback?.hint ?? (mode == .ai ? appearance.aiShortcuts.hint(english: useEnglish) : "")
+        cancelLanguageHint()
+        guard let (safe, anchor) = placement(caret, clientLevel) else { return }
+        surface.setAccessibilityLabel(mode.menuTitle)
+        let hint = feedback?.hint ?? ""
         var preview: String?
         var isError = false
         if case .preview(let text) = feedback { preview = text }
         if case .error = feedback { isError = true }
         let size = surface.render(words: state.candidates.isEmpty ? [state.raw] : state.candidates,
-                                  highlighted: state.highlighted, header: mode.menuTitle, page: page,
+                                  highlighted: state.highlighted, page: state.page,
                                   hint: hint, isError: isError, preview: preview, style: appearance, available: safe.size)
+        present(size, anchor, safe)
+    }
+
+    private func placement(_ caret: NSRect, _ clientLevel: Int) -> (NSRect, NSRect)? {
+        let screens = NSScreen.screens
+        let near = screens.first { $0.frame.contains(caret.origin) && caret != .zero }
+        let mouse = NSEvent.mouseLocation
+        guard let screen = near ?? screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return nil }
+        let anchor = near != nil ? caret : NSRect(origin: mouse, size: .zero)
+        let safe = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        level = .init(rawValue: max(NSWindow.Level.popUpMenu.rawValue, min(NSWindow.Level.screenSaver.rawValue, clientLevel + 1)))
+        return (safe, anchor)
+    }
+
+    private func present(_ size: NSSize, _ anchor: NSRect, _ safe: NSRect) {
         setFrame(Self.position(size: size, anchor: anchor, safe: safe), display: true)
         invalidateShadow()
         if !isVisible { orderFrontRegardless() }

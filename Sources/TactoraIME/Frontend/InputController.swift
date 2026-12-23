@@ -25,6 +25,20 @@ final class TactoraInputController: IMKInputController {
     override func hidePalettes() { composition.hidePalettes() }
     override func commitComposition(_ sender: Any!) { composition.finish() }
 
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        let mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        return Int(mask.rawValue)
+    }
+
+    // IMK only commits outside clicks automatically for its default,
+    // keyDown-only mask. Let the client continue to process the click.
+    override func mouseDown(onCharacterIndex index: Int, coordinate point: NSPoint, withModifier flags: Int,
+                            continueTracking keepTracking: UnsafeMutablePointer<ObjCBool>!, client sender: Any!) -> Bool {
+        keepTracking?.pointee = false
+        composition.pointerDown(at: index)
+        return false
+    }
+
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, let input = client() else { return false }
         return composition.handle(event, client: input)
@@ -33,6 +47,11 @@ final class TactoraInputController: IMKInputController {
     override func menu() -> NSMenu! {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        let english = Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true
+        let language = menu.addItem(withTitle: english ? "Direct English Input  (Shift)" : "英文直通（Shift）",
+                                    action: #selector(toggleLanguage(_:)), keyEquivalent: "")
+        language.state = IMEComposition.directEnglish ? .on : .off
+        menu.addItem(.separator())
         let selected = IMEPreferences.mode
         for (key, selector) in [(IMEMode.light, #selector(light(_:))),
                                 (.smart, #selector(smart(_:))), (.ai, #selector(ai(_:)))] {
@@ -47,6 +66,7 @@ final class TactoraInputController: IMKInputController {
     }
 
     // IMK forwards menu commands a dictionary rather than the original menu item.
+    @objc private func toggleLanguage(_ sender: Any?) { composition.toggleLanguage() }
     @objc private func light(_ sender: Any?) { IMEPreferences.mode = .light }
     @objc private func smart(_ sender: Any?) { IMEPreferences.mode = .smart }
     @objc private func ai(_ sender: Any?) { IMEPreferences.mode = .ai }
@@ -55,6 +75,10 @@ final class TactoraInputController: IMKInputController {
 // IMK owns one controller per client. Keep all composition and AI state local to
 // that controller, including the active panel and any pending request.
 final class IMEComposition: NSObject {
+    // Keep the language across client changes, but never share a half tap
+    // or a composition between clients.
+    private(set) static var directEnglish = false
+    private var shiftTap = ShiftTap.idle
     typealias Rewrite = (String, IMEAIAction, String) async throws -> String
     private let client: () -> IMKTextInput?
     private let rewriteText: Rewrite
@@ -78,6 +102,7 @@ final class IMEComposition: NSObject {
     private let selection = NSRange(location: NSNotFound, length: NSNotFound)
 
     func activate() {
+        shiftTap = .idle
         if !active {
             DistributedNotificationCenter.default().addObserver(
                 self, selector: #selector(preferencesChanged(_:)), name: IMEPreferences.changed,
@@ -105,11 +130,13 @@ final class IMEComposition: NSObject {
     }
 
     func hidePalettes() {
+        shiftTap = .idle
         cancelRequest()
         hidePanel()
     }
 
     func closeSession() {
+        shiftTap = .idle
         active = false
         DistributedNotificationCenter.default().removeObserver(self, name: IMEPreferences.changed, object: nil)
         cancelRequest()
@@ -124,6 +151,7 @@ final class IMEComposition: NSObject {
     }
 
     func finish() {
+        shiftTap = .idle
         cancelRequest()
         defer { hidePanel() }
         guard marked, let engine else { return }
@@ -136,9 +164,45 @@ final class IMEComposition: NSObject {
         client()?.insertText(text, replacementRange: selection)
     }
 
+    func pointerDown(at index: Int? = nil) {
+        shiftTap = .idle
+        guard marked else { return }
+        if let index, let range = client()?.markedRange(), NSLocationInRange(index, range) { return }
+        finish()
+    }
+
+    func toggleLanguage() {
+        shiftTap = .idle
+        let input = client()
+        if marked, let engine {
+            guard let input else { return }
+            // A tap during conversion means "keep the spelling". Never
+            // accept an AI preview, highlight or symbol as a side effect.
+            let raw = engine.snapshot.raw
+            cancelRequest()
+            engine.clear()
+            marked = false
+            input.insertText(raw, replacementRange: selection)
+        }
+        Self.directEnglish.toggle()
+        guard let input else { return }
+        var caret = NSRect.zero
+        _ = input.attributes(forCharacterIndex: 0, lineHeightRectangle: &caret)
+        let panel = panel ?? CandidatePanel()
+        self.panel = panel
+        panel.showLanguage(english: Self.directEnglish, caret: caret, clientLevel: Int(input.windowLevel()),
+                           appearance: appearance)
+    }
+
     func handle(_ event: NSEvent, client input: IMKTextInput) -> Bool {
-        guard event.type == .keyDown, RimeSession.isReady else { return false }
+        if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
+            pointerDown()
+            return false
+        }
+        guard event.type == .keyDown || event.type == .flagsChanged else { return false }
         if !active { activate() }
+        if shiftTap.observe(event) { toggleLanguage() }
+        guard event.type == .keyDown, !Self.directEnglish, RimeSession.isReady else { return false }
         if engine == nil { engine = RimeSession(pageSize: appearance.pageSize) }
         guard let engine else { return false }
         let preview: String? = {

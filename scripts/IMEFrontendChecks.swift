@@ -38,6 +38,102 @@ private final class TestInput: NSObject, IMKTextInput {
 }
 
 @main struct IMEFrontendChecks {
+    @MainActor private static func checkShift() {
+        let input = TestInput()
+        let session = IMEComposition { input }
+        session.activate()
+        var time: TimeInterval = 1
+        func event(_ code: Int, _ flags: NSEvent.ModifierFlags, _ text: String? = nil,
+                   after interval: TimeInterval = 0.05, consumed: Bool = false) {
+            time += interval
+            let key = NSEvent.keyEvent(with: text == nil ? .flagsChanged : .keyDown, location: .zero,
+                                       modifierFlags: flags, timestamp: time, windowNumber: 0, context: nil,
+                                       characters: text ?? "", charactersIgnoringModifiers: text ?? "",
+                                       isARepeat: false, keyCode: UInt16(code))!
+            precondition(session.handle(key, client: input) == consumed, "Wrong Shift handling for \(code) at \(time)")
+        }
+        func tap(_ code: Int) { event(code, .shift); event(code, []) }
+        func compose() {
+            for c in "nihao" { event(kVK_ANSI_N, [], String(c), consumed: true) }
+            precondition(!input.marked.isEmpty && input.committed.isEmpty)
+        }
+        func visiblePanel() -> CandidatePanel? {
+            NSApp.windows.compactMap { $0 as? CandidatePanel }.first(where: { $0.isVisible })
+        }
+
+        // The client receives ordinary English keystrokes unchanged, with
+        // no marked text, punctuation conversion, candidate or AI shortcut.
+        tap(kVK_Shift)
+        precondition(visiblePanel()?.contentView?.accessibilityLabel() == "EN")
+        precondition(visiblePanel()?.ignoresMouseEvents == true && visiblePanel()?.canBecomeKey == false)
+        event(kVK_ANSI_N, [], "n")
+        event(kVK_ANSI_Comma, [], ",")
+        event(kVK_Space, [], " ")
+        event(kVK_ANSI_1, [], "1")
+        event(kVK_RightShift, .shift)
+        event(kVK_ANSI_J, [.shift, .control], "J")
+        event(kVK_RightShift, [])
+        event(kVK_ANSI_A, [], "a")
+        precondition(input.marked.isEmpty && input.committed.isEmpty)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        precondition(visiblePanel() == nil)
+        session.closeSession()
+        session.activate()
+        event(kVK_ANSI_N, [], "n")
+        tap(kVK_RightShift)
+        precondition(visiblePanel()?.contentView?.accessibilityLabel() == "中")
+
+        // Holding, overlapping shifts, shortcuts, shifted capitals and
+        // losing focus between down and up must all leave Chinese active.
+        event(kVK_Shift, .shift)
+        event(kVK_Shift, [], after: 1)
+        precondition(!IMEComposition.directEnglish)
+        event(kVK_Shift, .shift)
+        event(kVK_RightShift, .shift)
+        event(kVK_Shift, .shift)
+        event(kVK_RightShift, [])
+        precondition(!IMEComposition.directEnglish)
+        event(kVK_Shift, .shift)
+        event(kVK_Command, [.command, .shift])
+        event(kVK_Command, .shift)
+        event(kVK_Shift, [])
+        precondition(!IMEComposition.directEnglish)
+        event(kVK_Shift, .shift)
+        event(kVK_ANSI_A, .shift, "A")
+        event(kVK_Shift, [])
+        precondition(!IMEComposition.directEnglish)
+        event(kVK_Shift, .shift)
+        session.closeSession()
+        session.activate()
+        event(kVK_Shift, [])
+        compose()
+        event(kVK_Shift, .shift)
+        event(kVK_ANSI_Period, .shift, ">", consumed: true)
+        event(kVK_Shift, [])
+        precondition(!input.marked.isEmpty && input.committed.isEmpty)
+        tap(kVK_RightShift)
+        precondition(input.marked.isEmpty && input.committed == "nihao")
+        input.committed = ""
+        event(kVK_ANSI_Comma, [], ",")
+        tap(kVK_Shift)
+        compose()
+        // The previous toast's timer must not dismiss the next live menu.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        precondition(visiblePanel()?.ignoresMouseEvents == false && visiblePanel()?.candidateRows.isEmpty == false)
+        event(kVK_Space, [], " ", consumed: true)
+        precondition(input.marked.isEmpty && input.committed == "你好")
+        input.committed = ""
+        compose()
+        session.pointerDown(at: 1)
+        precondition(!input.marked.isEmpty && input.committed.isEmpty)
+        event(kVK_Shift, .shift)
+        session.pointerDown(at: 50)
+        event(kVK_Shift, [])
+        precondition(input.marked.isEmpty && input.committed == "你好" && !IMEComposition.directEnglish)
+        session.closeSession()
+        print("PASS: Shift toggles English passthrough, preserves raw spelling and ignores chords, holds and lost focus")
+    }
+
     private static func checkAIShortcuts() {
         var appearance = IMEAppearance()
         precondition(appearance.aiShortcuts == .controlLetters)
@@ -77,6 +173,7 @@ private final class TestInput: NSObject, IMKTextInput {
         _ = NSApplication.shared
         RimeSession.prepare {}
         precondition(RimeSession.isReady)
+        checkShift()
         let sender = TestInput()
         var session = IMEComposition(rewrite: { text, action, _ in
             try await Task.sleep(nanoseconds: 20_000_000)
@@ -109,10 +206,9 @@ private final class TestInput: NSObject, IMKTextInput {
             precondition(predicate(), "Timed out waiting for UI")
         }
         func waitForMode(_ mode: IMEMode) {
-            wait {
-                let labels = visiblePanel()?.contentView?.subviews.compactMap { $0 as? NSTextField } ?? []
-                return labels.contains { $0.stringValue == mode.menuTitle }
-            }
+            wait { visiblePanel()?.contentView?.accessibilityLabel() == mode.menuTitle }
+            let labels = visiblePanel()?.contentView?.subviews.compactMap { $0 as? NSTextField } ?? []
+            precondition(labels.isEmpty, "An idle first page should only show candidates")
         }
         func previewText() -> String? {
             let scroll = visiblePanel()?.contentView?.subviews.compactMap { $0 as? NSScrollView }.first

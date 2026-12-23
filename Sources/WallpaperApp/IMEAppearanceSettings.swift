@@ -296,15 +296,12 @@ private final class IMEPreviewHost: NSView {
 
 private struct IMEPreviewContent: Equatable {
     let style: IMEAppearance
-    let mode: IMEMode
     let selection: Int
-    let english: Bool
     let width: CGFloat
 }
 
 private struct IMEPreview: NSViewRepresentable {
     let style: IMEAppearance
-    let mode: IMEMode
     let width: CGFloat
     @Binding var selection: Int
 
@@ -317,17 +314,11 @@ private struct IMEPreview: NSViewRepresentable {
     func updateNSView(_ host: IMEPreviewHost, context: Context) {
         let view = host.candidate
         view.onSelect = { selection = $0 }
-        let content = IMEPreviewContent(style: style, mode: mode, selection: selection,
-                                        english: AppLanguage.english, width: width)
+        let content = IMEPreviewContent(style: style, selection: selection,
+                                        width: width)
         guard host.rendered != content else { return }
         host.rendered = content
         let oldSize = view.frame.size
-        let header: String
-        switch mode {
-        case .light: header = imeText("轻量 · 雾凇拼音", "Light · Rime Ice")
-        case .smart: header = imeText("智能 · 万象拼音", "Smart · Wanxiang")
-        case .ai: header = imeText("AI · 本地助手", "AI · Local assistant")
-        }
         let samples: [String]
         switch style.skin {
         case .changli: samples = ["长离", "常理", "厂里", "昌黎", "常例", "常礼", "长立", "场里", "长利"]
@@ -338,8 +329,6 @@ private struct IMEPreview: NSViewRepresentable {
         case .twilight: samples = ["星河", "星合", "兴和", "行河", "星禾", "形核", "行", "星", "醒"]
         }
         let newSize = view.render(words: Array(samples.prefix(style.pageSize)), highlighted: min(selection, style.pageSize - 1),
-                           header: header, page: imeText("第 1 页", "Page 1"),
-                           hint: mode == .ai ? style.aiShortcuts.hint(english: AppLanguage.english) : "",
                            style: style, available: NSSize(width: width, height: 600))
         if newSize != oldSize { host.invalidateIntrinsicContentSize() }
     }
@@ -351,7 +340,6 @@ private struct IMEPreview: NSViewRepresentable {
 
 struct IMEAppearanceSettings: View {
     @Binding var style: IMEAppearance
-    let mode: IMEMode
     @State private var highlighted = 0
     @State private var previewWidth: CGFloat = 650
 
@@ -402,7 +390,7 @@ struct IMEAppearanceSettings: View {
                     .accessibilityIdentifier("ime.resetAppearance")
                     .padding(.leading, 5)
             }
-            IMEPreview(style: style, mode: mode, width: previewWidth, selection: $highlighted)
+            IMEPreview(style: style, width: previewWidth, selection: $highlighted)
                 .shadow(color: .black.opacity(0.22), radius: 6, y: 3)
                 .padding(.vertical, 15).frame(maxWidth: .infinity, minHeight: 94)
                 .background {
@@ -421,7 +409,7 @@ struct IMEAppearanceSettings: View {
             geometry
             HStack(spacing: 18) {
                 Toggle(imeText("显示序号", "Numbers"), isOn: $style.showNumbers)
-                Toggle(imeText("显示模式和页码", "Mode and page"), isOn: $style.showHeader)
+                Toggle(imeText("翻页后显示页码", "Page after first"), isOn: $style.showHeader)
                 Spacer()
                 Toggle(imeText("< > 换行", "< > Move by row"), isOn: $style.anglePaging)
                     .accessibilityIdentifier("ime.anglePaging")
@@ -430,8 +418,8 @@ struct IMEAppearanceSettings: View {
                 Toggle(imeText("- = 翻页", "- = Page"), isOn: $style.equalsPaging)
                     .accessibilityIdentifier("ime.equalsPaging")
             }
-            Text(imeText("组词时按 Shift 加逗号或句号换行，越过首行或末行会翻页。长词会提前折行。",
-                         "While composing, Shift with comma or period moves by row and across pages. Long words wrap early."))
+            Text(imeText("单按 Shift 切换中英文。组词时按 Shift 加逗号或句号换行，越过首末行会翻页。",
+                         "Tap Shift for English or Chinese. Shift with comma or period moves by row and across pages."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .toggleStyle(.checkbox)
