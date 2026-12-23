@@ -8,6 +8,8 @@ if [[ -n "${IME_TEST_GGUF:-}" ]]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+swift Resources/InputMethod/drawMenuIcon.swift "$work"
+swift scripts/IMEMenuIconChecks.swift "$work"
 for check in IMEEngineChecks IMEFrontendChecks; do
     xcrun swiftc -D IME_TESTS -parse-as-library "${ime_flags[@]}" "${ime_sources[@]}" "scripts/$check.swift" -o "$work/$check"
     env DYLD_LIBRARY_PATH="$ime_dist/lib:$ime_dist/lib/rime-plugins" TACTORA_IME_ROOT="$work/$check-user" \
