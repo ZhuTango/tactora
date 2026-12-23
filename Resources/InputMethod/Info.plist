@@ -27,7 +27,7 @@
     <key>InputMethodConnectionName</key><string>local.tango.macbglive.inputmethod.Tactora_Connection</string>
     <key>InputMethodServerControllerClass</key><string>TactoraInputController</string>
     <key>TISIconIsTemplate</key><true/>
-    <key>tsInputMethodIconFileKey</key><string>FangTemplate.pdf</string>
+    <key>tsInputMethodIconFileKey</key><string>FangBronzeTemplate.pdf</string>
     <key>tsInputMethodCharacterRepertoireKey</key><array><string>Hans</string><string>Hant</string><string>Latn</string></array>
     <key>TICapsLockLanguageSwitchCapable</key><true/>
     <key>ComponentInputModeDict</key>
@@ -42,9 +42,9 @@
                 <key>tsInputModeDefaultStateKey</key><true/>
                 <key>tsInputModeScriptKey</key><string>smSimpChinese</string>
                 <key>TISIconIsTemplate</key><true/>
-                <key>tsInputModeMenuIconFileKey</key><string>FangTemplate.pdf</string>
-                <key>tsInputModeAlternateMenuIconFileKey</key><string>FangTemplate.pdf</string>
-                <key>tsInputModePaletteIconFileKey</key><string>FangTemplate.pdf</string>
+                <key>tsInputModeMenuIconFileKey</key><string>FangBronzeTemplate.pdf</string>
+                <key>tsInputModeAlternateMenuIconFileKey</key><string>FangBronzeTemplate.pdf</string>
+                <key>tsInputModePaletteIconFileKey</key><string>FangBronzeTemplate.pdf</string>
             </dict>
         </dict>
         <key>tsVisibleInputModeOrderedArrayKey</key><array><string>local.tango.macbglive.inputmethod.Tactora.pinyin</string></array>
