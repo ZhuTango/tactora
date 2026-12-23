@@ -132,6 +132,7 @@ final class IMEComposition: NSObject {
             active = true
         }
         app = client()?.bundleIdentifier() ?? ""
+        if app == CodexShift.target { CodexShift.shared.composition = self }
         applyPreferences(activating: true)
     }
 
@@ -235,6 +236,7 @@ final class IMEComposition: NSObject {
     func closeSession() {
         shiftTap = .idle
         active = false
+        if CodexShift.shared.composition === self { CodexShift.shared.composition = nil }
         resetContext()
         if let indicator = Self.indicator {
             NSStatusBar.system.removeStatusItem(indicator)
@@ -279,6 +281,19 @@ final class IMEComposition: NSObject {
         finish()
     }
 
+    static func toggleUnfocusedCodexLanguage() -> Bool {
+        let options = IMEOptions.load()
+        let id = CodexShift.target
+        let rule = options.applications[id] ?? IMEOptions.AppRule()
+        if options.rememberApps && !rule.isPrivate && !temporaryPrivacy {
+            directEnglish = !(languages[id] ?? (rule.language == .english))
+            languages[id] = directEnglish
+        } else {
+            directEnglish.toggle()
+        }
+        return directEnglish
+    }
+
     func toggleLanguage() {
         shiftTap = .idle
         let input = client()
@@ -313,7 +328,10 @@ final class IMEComposition: NSObject {
         guard event.type == .keyDown || event.type == .flagsChanged else { return false }
         if !active { activate() }
         synchronizePrivacy()
-        if shiftTap.observe(event) { toggleLanguage() }
+        if app == CodexShift.target && event.type == .keyDown { CodexShift.shared.beforeKeyDown() }
+        if shiftTap.observe(event), CodexShift.shared.claimNativeTap() {
+            toggleLanguage()
+        }
         guard event.type == .keyDown, !Self.directEnglish, RimeSession.isReady else { return false }
         if engine == nil {
             engine = RimeSession(pageSize: appearance.pageSize)

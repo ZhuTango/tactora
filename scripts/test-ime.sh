@@ -10,6 +10,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 swift Resources/InputMethod/drawMenuIcon.swift "$work"
 swift scripts/IMEMenuIconChecks.swift "$work"
+xcrun swiftc -parse-as-library Sources/TactoraIME/Frontend/ShiftTap.swift scripts/IMEShiftChecks.swift -o "$work/IMEShiftChecks"
+"$work/IMEShiftChecks"
 for check in IMEEngineChecks IMEFrontendChecks; do
     xcrun swiftc -D IME_TESTS -parse-as-library "${ime_flags[@]}" "${ime_sources[@]}" "scripts/$check.swift" -o "$work/$check"
     env DYLD_LIBRARY_PATH="$ime_dist/lib:$ime_dist/lib/rime-plugins" TACTORA_IME_ROOT="$work/$check-user" \
