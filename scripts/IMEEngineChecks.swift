@@ -9,7 +9,7 @@ import Darwin
         let env = ProcessInfo.processInfo.environment
         precondition(env["TACTORA_IME_ROOT"]?.isEmpty == false)
         precondition(IMEPreferences.mode == .light && !IMEPreferences.flypy)
-        let custom = "fczt=方寸自定义短语\nfczt=第二条\nxm=Example Project"
+        let custom = "fczt=方寸自定义短语\nfczt=第二条\nxm=Example Project\nwanan=自定义晚安"
         try IMEPreferences.savePhrases(custom)
         let loaded = try IMEPreferences.phraseList()
         precondition(loaded == custom)
@@ -33,32 +33,33 @@ import Darwin
             precondition(engine.takeCommit() == nil)
         }
 
-        func checkPages() {
-            // Walk the same composition at every page size. Compare with the
-            // native five-item schema, including short final pages in reverse.
-            func pages(size: Int) -> [String] {
-                engine.pageSize = size
-                var all: [String] = []
-                var page = 0
-                repeat {
-                    let state = engine.snapshot
-                    precondition(state.page == page && state.highlighted == 0)
-                    precondition(!state.candidates.isEmpty && state.candidates.count <= size)
-                    precondition(state.isLastPage || state.candidates.count == size)
-                    all += state.candidates
-                    if state.isLastPage { break }
-                    precondition(engine.process(0xff56))
-                    page += 1
-                } while true
-                precondition(!engine.process(0xff56) && !engine.select(engine.snapshot.candidates.count))
-                while page > 0 {
-                    precondition(engine.process(0xff55))
-                    page -= 1
-                    precondition(engine.snapshot.candidates == Array(all[(page * size)..<((page + 1) * size)]))
-                }
-                precondition(!engine.process(0xff55))
-                return all
+        // Walk the same composition at every page size, including short
+        // final pages in reverse.
+        func pages(size: Int) -> [String] {
+            engine.pageSize = size
+            var all: [String] = []
+            var page = 0
+            repeat {
+                let state = engine.snapshot
+                precondition(state.page == page && state.highlighted == 0)
+                precondition(!state.candidates.isEmpty && state.candidates.count <= size)
+                precondition(state.isLastPage || state.candidates.count == size)
+                all += state.candidates
+                if state.isLastPage { break }
+                precondition(engine.process(0xff56))
+                page += 1
+            } while true
+            precondition(!engine.process(0xff56) && !engine.select(engine.snapshot.candidates.count))
+            while page > 0 {
+                precondition(engine.process(0xff55))
+                page -= 1
+                precondition(engine.snapshot.candidates == Array(all[(page * size)..<((page + 1) * size)]))
             }
+            precondition(!engine.process(0xff55))
+            return all
+        }
+
+        func checkPages() {
             type("ni")
             let native = pages(size: 5)
             precondition(native.count >= 18)
@@ -78,6 +79,51 @@ import Darwin
             engine.pageSize = 5
         }
 
+        func checkSymbols(commit: Bool) {
+            if !IMEPreferences.flypy {
+                type("wanan")
+                let custom = engine.snapshot.candidates
+                precondition(custom.first == "自定义晚安" && !custom.contains("🌙"))
+                engine.clear()
+                // 机器人 comes from the bundled OpenCC emoji table.
+                type("jiqiren")
+                let robot = engine.snapshot.candidates
+                precondition(robot.first == "机器人" && robot[2] == "🤖", "Missing OpenCC suggestion")
+                engine.clear()
+            }
+            type("haha")
+            let all = pages(size: 5)
+            precondition(all.prefix(2).contains("哈哈") && all[2] == "😂", "Emoji must start at #3")
+            precondition(all[3] == "🤣" && Set(all[2...4]).count == 3)
+            precondition(all[5] == "haha" && all.filter { $0 == "haha" }.count == 1)
+            for size in 3...9 { precondition(pages(size: size) == all) }
+
+            // Resizing can push the highlighted emoji onto a different page.
+            engine.highlight(3)
+            engine.pageSize = 3
+            precondition(engine.snapshot.page == 1 && engine.snapshot.highlighted == 0)
+            precondition(engine.snapshot.commitPreview == "🤣")
+            engine.clear()
+            precondition(engine.takeCommit() == nil && engine.snapshot.raw.isEmpty)
+            guard commit else { engine.pageSize = 5; return }
+            type("haha")
+            precondition(engine.process(0xff56) && engine.snapshot.commitPreview == "🤣")
+            precondition(engine.process(0x20) && engine.takeCommit() == "🤣")
+            precondition(engine.takeCommit() == nil && engine.snapshot.raw.isEmpty)
+
+            // The displaced native candidate must still commit on page two.
+            type("haha")
+            precondition(engine.snapshot.candidates.prefix(2).elementsEqual(all.prefix(2)))
+            precondition(engine.process(0xff56) && engine.select(2))
+            precondition(engine.takeCommit() == "haha" && engine.takeCommit() == nil)
+            engine.pageSize = 5
+            type(IMEPreferences.flypy ? "jmtz" : "jiantou")
+            let arrows = engine.snapshot.candidates
+            precondition(arrows[2] == "→" && arrows.dropFirst(3).contains("←"))
+            precondition(engine.select(2) && engine.takeCommit() == "→")
+            precondition(engine.takeCommit() == nil && engine.snapshot.raw.isEmpty)
+        }
+
         for mode in IMEMode.allCases {
             IMEPreferences.mode = mode
             IMEPreferences.flypy = false
@@ -89,6 +135,7 @@ import Darwin
             check("github", "GitHub")
             check("jintianxiawukaihui", "今天下午开会")
             checkPages()
+            checkSymbols(commit: mode == IMEMode.allCases.last)
             type("zhongguo")
             let composing = engine.snapshot
             IMEPreferences.flypy = true
@@ -99,6 +146,7 @@ import Darwin
             check("fczt", "方寸自定义短语")
             check("vsgo", "中国")
             precondition(engine.schema == base + "_flypy")
+            checkSymbols(commit: mode == IMEMode.allCases.last)
             precondition(!engine.select(-1) && !engine.select(99))
         }
         let invalid = IMEPreferences.root.appendingPathComponent("bad.gram")

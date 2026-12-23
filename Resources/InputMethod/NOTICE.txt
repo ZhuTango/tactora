@@ -13,6 +13,7 @@ GPL-3.0-only. See GPL-3.0.txt for the license and warranty disclaimer.
 https://github.com/iDvel/rime-ice/tree/a324536f15d62f0f46315c4ee93f58d01d294342
 Tactora adapted the full-pinyin and Flypy spelling rules for the bundled
 schemas and compiled the Chinese and English tables in December 2026.
+It also includes the unmodified opencc/emoji.txt Chinese emoji mappings.
 The app uses its own candidate window and key bindings. See the source
 dictionary headers for individual contributions, including the vocabulary
 derived from Tencent AI Lab Chinese Embedding by Huandeep and contributors.

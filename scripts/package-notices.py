@@ -106,7 +106,8 @@ def ime_sources(out):
         for member in files:
             name = member.name.removeprefix(ICE)
             if member.isfile() and (name.startswith(('cn_dicts/', 'en_dicts/')) or name in
-                                    ('LICENSE', 'README.md', 'rime_ice.dict.yaml', 'melt_eng.dict.yaml',
+                                    ('LICENSE', 'README.md', 'opencc/emoji.txt', 'others/emoji-map.txt',
+                                     'rime_ice.dict.yaml', 'melt_eng.dict.yaml',
                                      'melt_eng.schema.yaml', 'rime_ice.schema.yaml', 'double_pinyin_flypy.schema.yaml')):
                 add(out, 'input/ice/' + name, files.extractfile(member).read())
     with zipfile.ZipFile(io.BytesIO(wan)) as files:

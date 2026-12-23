@@ -96,6 +96,9 @@ def generate(work):
         start = lines.index('grammar:\n')
         end = next(i for i in range(start+1, len(lines)) if not lines[i].startswith(' '))
         schema.write_text(''.join(lines[:start] + lines[end:]))
+    # Keep this as data, not a Rime simplifier. The IME presents optional
+    # symbols separately from the engine's learned text candidates.
+    shutil.copyfile(ice / 'opencc/emoji.txt', build / 'emoji.txt')
     out = work / 'prepared'
     out.mkdir()
     shutil.move(build, out / 'build')
