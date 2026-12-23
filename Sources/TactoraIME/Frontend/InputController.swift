@@ -113,6 +113,7 @@ final class IMEComposition: NSObject {
     private var auxiliary: Task<Void, Never>?
     private var prior: (word: String, time: TimeInterval)?
     private var punctuation = IMEPunctuation()
+    private let pairs = IMEPairs()
     private var mode = IMEMode.light
     private var appearance = IMEAppearance()
     private var flypy = false
@@ -220,6 +221,7 @@ final class IMEComposition: NSObject {
     }
 
     private func resetContext() {
+        pairs.cancel()
         prior = nil
         punctuation = IMEPunctuation()
         auxiliary?.cancel()
@@ -326,6 +328,7 @@ final class IMEComposition: NSObject {
             return false
         }
         guard event.type == .keyDown || event.type == .flagsChanged else { return false }
+        if event.type == .keyDown { pairs.cancel() }
         if !active { activate() }
         synchronizePrivacy()
         if app == CodexShift.target && event.type == .keyDown { CodexShift.shared.beforeKeyDown() }
@@ -387,7 +390,7 @@ final class IMEComposition: NSObject {
                 if marked { finish() }
                 return false
             }
-            render(input, selected: before)
+            render(input, selected: before, typed: event.characters)
             return true
         }
         render(input)
@@ -428,11 +431,16 @@ final class IMEComposition: NSObject {
         }
     }
 
-    private func render(_ input: IMKTextInput, selected: RimeSnapshot? = nil) {
+    private func render(_ input: IMKTextInput, selected: RimeSnapshot? = nil, typed: String? = nil) {
         guard let engine else { return }
         if let text = engine.takeCommit(), !text.isEmpty {
+            let replacingMarked = marked
             marked = false
-            input.insertText(text, replacementRange: selection)
+            // A punctuation key can commit both the current conversion and a
+            // mark. A symbol chosen from the list must be a single mark.
+            if !options.autoPair || !pairs.commit(text, typed: typed, marked: replacingMarked, into: input) {
+                input.insertText(text, replacementRange: selection)
+            }
             if let selected, engine.snapshot.raw.isEmpty {
                 didCommit(text, state: selected, input: input)
                 if extra.visible { return }
@@ -751,6 +759,14 @@ private extension IMEComposition {
             return false
         }
         if !marked && (text.count != 1 || text.first?.isLetter != true) { prior = nil }
+        if options.autoPair, let symbol = IMEPairs.symbol(for: text),
+           !marked || text.utf8.count > 1 || text == "{" || text == "}" {
+            if marked { finish() }
+            if !pairs.commit(symbol, typed: text, marked: false, into: input) {
+                input.insertText(symbol, replacementRange: selection)
+            }
+            return true
+        }
         guard options.quickTools, mods.isEmpty || (raw == "v" && text == "(") else { return nil }
         if !marked && (text == "/" || (text == "u" && !flypy && punctuation.digits.isEmpty)) {
             startCommand(text, input: input)

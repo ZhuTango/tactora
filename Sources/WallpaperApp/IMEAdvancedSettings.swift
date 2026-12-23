@@ -137,6 +137,7 @@ struct IMEAdvancedSettings: View {
             line(imeText("简拼整句","Initials"),"jtxwkh → 今天下午开会", $options.abbreviation)
             line(imeText("英文补全","English completion"),"cod → Codex", $options.completion)
             line(imeText("智能标点","Smart punctuation"),imeText("网址、邮箱和小数使用半角符号","Keep ASCII punctuation for URLs, email and decimals"), $options.punctuation)
+            line(imeText("成对符号","Auto-pair punctuation"),imeText("输入左符号自动补全，如【】、《》、“”。再按右符号跳出。","Insert both marks and type inside. Type the closing mark to move past it."), $options.autoPair)
             line(imeText("日期与时间","Date and time"),"rq  /  sj", $options.dynamicPhrases)
         }
         card {

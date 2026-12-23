@@ -2,7 +2,7 @@
 
 项目仓库：[ZhuTango/tactora](https://github.com/ZhuTango/tactora)。面向 macOS 的轻量工具合集，后续工具统一接入菜单栏与设置。
 
-原生 Swift / AppKit macOS 菜单栏工具，包含多屏桌面背景、剪贴板历史、窗口与应用切换、截图识字、文本处理和统一设置。当前版本 **1.50.2（构建 236）**，支持 macOS 13 及以上。
+原生 Swift / AppKit macOS 菜单栏工具，包含多屏桌面背景、剪贴板历史、窗口与应用切换、截图识字、文本处理和统一设置。当前版本 **1.51.0（构建 237）**，支持 macOS 13 及以上。
 
 正式安装包为 Apple Silicon（arm64），使用固定本地开发证书签名，**不是 Developer ID 签名且未经过 Apple 公证**。下载与已知问题见 [最新正式版下载与发布说明](https://github.com/ZhuTango/tactora/releases/latest)。
 
@@ -19,6 +19,8 @@
 `1.x.0` 正式发布，修订版本 `1.x.y`（y > 0）仅推送代码。版本流程见 [发布规则](RELEASING.md)，版本变更见 [更新日志](CHANGELOG.md)。
 
 ## 方寸输入法
+
+在「输入增强」中可开关「成对符号」。中文输入时按 `[` 得到「【】」，光标停在中间。输入右符号可跳出。
 
 打开「输入增强」管理混输、纠错、简拼、模糊音、专业词库、应用隐私、候选排序、联想、工具和输入统计。试打 `gaixiaapi`、`jtxwkh`、`mingchaochangli`，或输入 `/help`。在「皮肤工坊」可以换图取色、改构图和日夜配色。[查看使用方法与 1.49 对照](INPUT-METHOD.md)。
 

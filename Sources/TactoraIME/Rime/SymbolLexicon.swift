@@ -443,6 +443,13 @@ enum SymbolLexicon {
     直角引号 zhijiaoyinhao 「」『』
     括号 圆括号 小括号 kuohao xiaokuohao （）
     方括号 中括号 fangkuohao zhongkuohao 【】［］
+    六角括号 liujiaokuohao 〔〕
+    空心括号 kongxinkuohao 〖〗
+    单书名号 danshuminghao 〈〉
+    双书名号 shuangshuminghao 《》
+    双直角引号 shuangzhijiaoyinhao 『』
+    尖括号 jiankuohao 〈〉＜＞⟨⟩
+    法式引号 fashiyinhao «»‹›
     大括号 dakuohao ｛｝
     书名号 shuminghao 《》〈〉
     斜杠 xiegang ／∕＼

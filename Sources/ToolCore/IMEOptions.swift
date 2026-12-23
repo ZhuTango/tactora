@@ -15,6 +15,7 @@ struct IMEOptions: Codable, Equatable {
     var completion = true
     var predictive = true
     var punctuation = true
+    var autoPair = true
     var quickTools = true
     var rememberApps = true
     var status = false
