@@ -103,14 +103,15 @@ private final class PairEditor: NSObject, IMKTextInput {
         }
         func type(_ spelling: String) { for c in spelling { key(String(c)) } }
 
-        for (left, right, open, close, leftCode, rightCode, shifted) in [
+        let keyboardPairs = [
             ("[", "]", "【", "】", kVK_ANSI_LeftBracket, kVK_ANSI_RightBracket, false),
             ("(", ")", "（", "）", kVK_ANSI_9, kVK_ANSI_0, true),
             ("{", "}", "｛", "｝", kVK_ANSI_LeftBracket, kVK_ANSI_RightBracket, true),
             ("<", ">", "《", "》", kVK_ANSI_Comma, kVK_ANSI_Period, true),
             ("\"", "\"", "“", "”", kVK_ANSI_Quote, kVK_ANSI_Quote, true),
             ("'", "'", "‘", "’", kVK_ANSI_Quote, kVK_ANSI_Quote, false)
-        ] {
+        ]
+        for (left, right, open, close, leftCode, rightCode, shifted) in keyboardPairs {
             editor.load("甲🍑", "🧭乙")
             key(left, leftCode, shifted ? .shift : [])
             editor.expect("甲🍑" + open, close + "🧭乙")
@@ -168,10 +169,36 @@ private final class PairEditor: NSObject, IMKTextInput {
         editor.expect("")
         shift()
         precondition(IMEComposition.directEnglish)
-        key("[", kVK_ANSI_LeftBracket, consumed: false)
-        key(nil, kVK_Shift, .shift, consumed: false)
-        key("(", kVK_ANSI_9, .shift, consumed: false)
-        key(nil, kVK_Shift, [], consumed: false)
+        func englishKey(_ text: String, _ code: Int, shifted: Bool, consumed: Bool = true) {
+            if shifted { key(nil, kVK_Shift, .shift, consumed: false) }
+            key(text, code, shifted ? .shift : [], consumed: consumed)
+            if shifted { key(nil, kVK_Shift, [], consumed: false) }
+            precondition(IMEComposition.directEnglish)
+        }
+        for (left, right, _, _, leftCode, rightCode, shifted) in keyboardPairs {
+            editor.load()
+            englishKey(left, leftCode, shifted: shifted)
+            editor.expect(left, right)
+            key("n", kVK_ANSI_N, consumed: false)
+            editor.insertText("n")
+            englishKey(right, rightCode, shifted: shifted)
+            editor.expect(left + "n" + right)
+        }
+        for prefix in ["don", "I", "James", "2026"] {
+            editor.load(prefix)
+            key("'", kVK_ANSI_Quote, consumed: false)
+            editor.expect(prefix)
+        }
+        editor.load("🍑", "乙")
+        key("'", kVK_ANSI_Quote)
+        editor.expect("🍑'", "'乙")
+        editor.load()
+        for flags: NSEvent.ModifierFlags in [.command, .control, .option, .function] {
+            key("'", kVK_ANSI_Quote, flags, consumed: false)
+        }
+        key(">", kVK_ANSI_Period, .shift, consumed: false)
+        key(",", kVK_ANSI_Comma, consumed: false)
+        editor.expect("")
         shift()
         precondition(!IMEComposition.directEnglish)
         key("[", kVK_ANSI_LeftBracket, .command, consumed: false)
@@ -191,6 +218,12 @@ private final class PairEditor: NSObject, IMKTextInput {
         editor.load()
         key("[", kVK_ANSI_LeftBracket)
         editor.expect("【")
-        print("PASS: paired punctuation, nested pinyin, UTF-16 caret, closer skip, English, URL, apostrophe, paging and opt-out")
+        shift()
+        editor.load()
+        for (left, _, _, _, code, _, shifted) in keyboardPairs {
+            englishKey(left, code, shifted: shifted, consumed: false)
+        }
+        editor.expect("")
+        print("PASS: paired punctuation, nested pinyin, UTF-16 caret, closer skip, 6 English pairs, contractions, shortcuts, URL, apostrophe, paging and opt-out")
     }
 }

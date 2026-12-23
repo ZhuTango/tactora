@@ -335,7 +335,11 @@ final class IMEComposition: NSObject {
         if shiftTap.observe(event), CodexShift.shared.claimNativeTap() {
             toggleLanguage()
         }
-        guard event.type == .keyDown, !Self.directEnglish, RimeSession.isReady else { return false }
+        guard event.type == .keyDown else { return false }
+        if Self.directEnglish {
+            return options.autoPair && pairs.commitEnglish(event, into: input)
+        }
+        guard RimeSession.isReady else { return false }
         if engine == nil {
             engine = RimeSession(pageSize: appearance.pageSize)
             engine?.configure(options: options, privateMode: privateMode)

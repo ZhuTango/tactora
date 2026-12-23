@@ -22,9 +22,16 @@ final class IMEPairs {
         return pairs[text] != nil || closing.contains(text) ? text : nil
     }
 
+    func commitEnglish(_ event: NSEvent, into input: IMKTextInput) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option, .function]).isEmpty,
+              let text = event.characters, Self.keys[text] != nil else { return false }
+        // Keep the literal ASCII mark, including Shift+comma and Shift+quote.
+        return commit(text, typed: nil, marked: false, english: true, into: input)
+    }
+
     /// Returns false for ordinary text and clients without document positions.
     /// All offsets in IMK are UTF-16 offsets, including the start of a preedit.
-    func commit(_ text: String, typed: String?, marked: Bool, into input: IMKTextInput) -> Bool {
+    func commit(_ text: String, typed: String?, marked: Bool, english: Bool = false, into input: IMKTextInput) -> Bool {
         guard let last = text.last else { return false }
         let mark = String(last)
         let fromKey = typed.flatMap(Self.symbol)
@@ -57,6 +64,14 @@ final class IMEPairs {
             }
         }
         guard let right else { return false }
+        // An existing closing quote wins above. Otherwise leave the apostrophe
+        // in words such as "don't" or "I'm" to the English text client.
+        if english && symbol == "'" && range.length == 0 && range.location > 0 {
+            let previous = NSRange(location: range.location - 1, length: 1)
+            var actual = NSRange(location: NSNotFound, length: 0)
+            if let value = input.string(from: previous, actualRange: &actual), actual == previous,
+               let c = value.last, c.isASCII && (c.isLetter || c.isNumber) { return false }
+        }
         let left = mark == symbol ? text : String(text.dropLast()) + symbol
         if let app = bufferedClient(input) {
             // Chromium coalesces commits from one keyDown, even if they target
