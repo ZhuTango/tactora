@@ -6,8 +6,8 @@
     <key>CFBundleIdentifier</key><string>local.tango.macbglive.inputmethod.Tactora</string>
     <key>CFBundleExecutable</key><string>TactoraIME</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleName</key><string>方寸输入法</string>
-    <key>CFBundleDisplayName</key><string>方寸输入法</string>
+    <key>CFBundleName</key><string>方寸拼音</string>
+    <key>CFBundleDisplayName</key><string>方寸拼音</string>
     <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
     <key>CFBundleShortVersionString</key><string>1.0.0</string>
     <key>CFBundleVersion</key><string>1</string>

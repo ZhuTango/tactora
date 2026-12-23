@@ -92,7 +92,7 @@ private final class IMESettingsStore: NSObject, ObservableObject {
             defer { installing = false; refresh() }
             do {
                 if try await !IMEInstaller.enable() {
-                    error = imeText("请在系统键盘设置中添加方寸输入法。", "Add Tactora in Keyboard Settings.")
+                    error = imeText("请在系统键盘设置中添加「方寸拼音」。", "Add “方寸拼音” in Keyboard Settings.")
                 }
             } catch let issue as IMEInstaller.Failure { error = issue.message }
             catch { self.error = error.localizedDescription }
@@ -157,11 +157,11 @@ struct IMESettingsView: View {
 
     private var setupNote: String {
         if store.enabled {
-            return imeText("按 ⌃空格切换输入法。也可以在「应用切换」中为应用指定方寸输入法。",
-                           "Press Control-Space to switch. Assign Tactora to individual apps in the Apps tab.")
+            return imeText("按 ⌃空格切换输入法。也可以在「应用切换」中为应用指定「方寸拼音」。",
+                           "Press Control-Space to switch. Assign “方寸拼音” to individual apps in the Apps tab.")
         }
-        return imeText("安装后打开系统设置 → 键盘 → 输入法 → 编辑，点「+」添加「方寸输入法」。若未出现，请注销后重新登录。",
-                       "After installation, open Keyboard → Input Sources → Edit. Click + to add Tactora. If missing, log out and sign in again.")
+        return imeText("安装后打开系统设置 → 键盘 → 输入法 → 编辑，点「+」添加「方寸拼音」。若未出现，请注销后重新登录。",
+                       "After installation, open Keyboard → Input Sources → Edit. Click + to add “方寸拼音”. If missing, log out and sign in again.")
     }
 
     private var appleAvailable: Bool {
@@ -407,7 +407,7 @@ struct IMESettingsView: View {
                     Divider()
                     HStack {
                         let spelling = store.flypy ? "nihc" : "nihao"
-                        TextField(imeText("切换到方寸输入法，试打 \(spelling)", "Switch to Tactora and try \(spelling)"), text: $sample)
+                        TextField(imeText("切换到方寸拼音，试打 \(spelling)", "Switch to “方寸拼音” and try \(spelling)"), text: $sample)
                             .textFieldStyle(.roundedBorder)
                             .controlSize(.large)
                             .accessibilityIdentifier("ime.sample")

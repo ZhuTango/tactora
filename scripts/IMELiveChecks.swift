@@ -25,7 +25,7 @@ import Carbon.HIToolbox
             try verify()
             print("IME live check passed. Marked text, Escape and Chinese insertion verified. Prior input source restored.")
         } catch Failure.unavailable {
-            fputs("Tactora Pinyin is not enabled. No input source was changed.\n", stderr)
+            fputs("方寸拼音 is not enabled. No input source was changed.\n", stderr)
             exit(77)
         } catch {
             fputs("IME live check failed. \(error)\n", stderr)
@@ -112,7 +112,7 @@ import Carbon.HIToolbox
             guard wait(focused) else { throw Failure.failed("The test editor could not receive focus") }
             editor.inputContext?.activate()
             guard TISSelectInputSource(target) == noErr, wait({ currentID() == targetID }) else {
-                throw Failure.failed("macOS did not select Tactora Pinyin")
+                throw Failure.failed("macOS did not select 方寸拼音")
             }
             pump(0.3)
             try send("n", kVK_ANSI_N)

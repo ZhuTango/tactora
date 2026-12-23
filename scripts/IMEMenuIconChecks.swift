@@ -5,6 +5,19 @@ let data = try Data(contentsOf: URL(fileURLWithPath: "Resources/InputMethod/Info
 let info = try PropertyListSerialization.propertyList(from: data, format: nil) as! [String: Any]
 let component = info["ComponentInputModeDict"] as! [String: Any]
 let modes = component["tsInputModeListKey"] as! [String: [String: Any]]
+let pinyin = "local.tango.macbglive.inputmethod.Tactora.pinyin"
+let name = "方寸拼音"
+let bundleKeys = ["CFBundleName", "CFBundleDisplayName"]
+precondition(modes[pinyin]?["TISInputSourceID"] as? String == pinyin)
+precondition(bundleKeys.allSatisfy { info[$0] as? String == name }, "Unexpected fallback input source name")
+for language in ["en", "zh-Hans"] {
+    let file = URL(fileURLWithPath: "Resources/InputMethod/\(language).lproj/InfoPlist.strings")
+    let strings = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String: String]
+    for key in bundleKeys + [pinyin] {
+        precondition(strings[key] == name, "Unexpected \(language) input source name for \(key)")
+    }
+}
+print("PASS: stable 方寸拼音 input source ID and name in English, Simplified Chinese and fallback metadata")
 let icon = info["tsInputMethodIconFileKey"] as! String
 precondition(info["TISIconIsTemplate"] as? Bool == true && !modes.isEmpty)
 for mode in modes.values {
