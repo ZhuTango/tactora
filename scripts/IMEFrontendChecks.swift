@@ -331,6 +331,67 @@ private final class TestInput: NSObject, IMKTextInput {
                                                 safe: safe)
             precondition(safe.contains(frame))
         }
+
+        // A strong full spelling can otherwise keep the second candidate
+        // buried indefinitely, even when the user always picks it for "d".
+        IMEPreferences.mode = .smart
+        IMEPreferences.flypy = false
+        do {
+            let seed = RimeSession()
+            for _ in 0..<32 {
+                for byte in "deng".utf8 { precondition(seed.process(Int(byte))) }
+                precondition(seed.process(0x20) && seed.takeCommit() == "等")
+            }
+        }
+        session.activate()
+        type("d")
+        precondition(visibleCandidates().prefix(2).map(\.toolTip) == ["等", "的"])
+        send("2", code: kVK_ANSI_2)
+        check("的")
+        type("d")
+        precondition(visibleCandidates().first?.toolTip == "的", "Selecting #2 must promote it for d")
+        visibleCandidates()[0].performClick(nil)
+        check("的")
+        session.closeSession()
+        session.activate()
+        type("d")
+        let ranked = visibleCandidates().map(\.toolTip)
+        precondition(ranked.first == "的", "Explicit abbreviation choices must outrank full-spelling history")
+        precondition(ranked.filter { $0 == "的" }.count == 1)
+        // Browsing a different page and cancelling must not teach a choice.
+        send("", code: kVK_RightArrow)
+        send("", code: kVK_PageDown)
+        precondition(visibleCandidates().map(\.toolTip) != ranked)
+        send("", code: kVK_PageUp)
+        precondition(visibleCandidates().map(\.toolTip) == ranked)
+        escape()
+        check("")
+        type("d")
+        precondition(visibleCandidates().map(\.toolTip) == ranked)
+        space()
+        check("的")
+        // Continuing to type must replace the abbreviation's ranking, and
+        // editing back to the abbreviation must restore its own preference.
+        type("deng")
+        precondition(visibleCandidates().first?.toolTip == "等")
+        for _ in 0..<3 { send("", code: kVK_Delete) }
+        precondition(visibleCandidates().first?.toolTip == "的")
+        send("\r", code: kVK_Return)
+        check("d")
+        for i in 0..<4 {
+            type("d")
+            if i == 1 {
+                precondition(visibleCandidates().first?.toolTip == "的", "An occasional choice must not erase a habit")
+            }
+            visibleCandidates().first { $0.toolTip == "等" }!.performClick(nil)
+            check("等")
+        }
+        type("d")
+        precondition(visibleCandidates().first?.toolTip == "等", "New habits must overtake older choices")
+        send("", code: kVK_DownArrow)
+        acceptCandidate(1)
+        session.closeSession()
+        print("PASS: abbreviation learning, cross-session ranking, cancellation and changing preferences")
         print("IME frontend checks passed")
     }
 }

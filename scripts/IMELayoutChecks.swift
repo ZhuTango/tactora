@@ -47,6 +47,16 @@ import AppKit
             tabs.selectTabViewItem(item)
             pump()
             guard let p = preview(page) else { fatalError("The candidate preview was not mounted") }
+            // A tab can mount before its initial SwiftUI geometry update has
+            // reached the preview. Establish a stable baseline before resizing.
+            let deadline = Date(timeIntervalSinceNow: 2)
+            while true {
+                let previous = p.subviews
+                let size = p.frame
+                pump()
+                if !previous.isEmpty && previous == p.subviews && p.frame == size { break }
+                precondition(Date() < deadline, "Candidate preview never settled after mounting")
+            }
             precondition(!p.candidateRows.isEmpty)
             let children = p.subviews
             let frame = p.frame
