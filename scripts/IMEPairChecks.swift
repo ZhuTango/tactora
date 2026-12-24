@@ -102,6 +102,31 @@ private final class PairEditor: NSObject, IMKTextInput {
             key(nil, kVK_Shift, [], consumed: false)
         }
         func type(_ spelling: String) { for c in spelling { key(String(c)) } }
+        func checkMixedCase() {
+            editor.load("你好", "🍑")
+            type("haer")
+            key(nil, kVK_Shift, .shift, consumed: false)
+            key("I", kVK_ANSI_I, .shift)
+            key(nil, kVK_Shift, [], consumed: false)
+            precondition(!IMEComposition.directEnglish && editor.text == "你好haerI🍑" &&
+                         editor.markedRange() == NSRange(location: 2, length: 5) &&
+                         editor.selectedRange() == NSRange(location: 7, length: 0))
+            key(" ", kVK_Space)
+            editor.expect("你好haerI", "🍑")
+            type("nihao")
+            key(" ", kVK_Space)
+            editor.expect("你好haerI你好", "🍑")
+
+            editor.load()
+            type("hear")
+            key("I", kVK_ANSI_I, .shift) // The client can omit modifier-only events.
+            type("Demo_23")
+            precondition(editor.text == "hearIDemo_23" && editor.markedRange().length == 12)
+            key("\r", kVK_Return)
+            editor.expect("hearIDemo_23")
+        }
+        checkMixedCase()
+        print("PASS: Shift+I keeps haerI editable, accepts additional letters and digits, and resumes Chinese")
         func underscore(composing: Bool = true) {
             key(nil, kVK_Shift, .shift, consumed: false)
             key("_", kVK_ANSI_Minus, .shift, consumed: composing)
@@ -296,6 +321,7 @@ private final class PairEditor: NSObject, IMKTextInput {
         options.punctuation = false
         try options.save()
         session.activate()
+        checkMixedCase()
         checkIdentifier()
         editor.load()
         key("[", kVK_ANSI_LeftBracket)

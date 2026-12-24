@@ -30,7 +30,7 @@ final class RimeSession {
     private var lexicon: InputLexicon
     private var editCaret: Int?
     // Keep Rime's spelling, page and highlight intact under the literal
-    // preedit. Erasing a trailing underscore can resume them without replay.
+    // preedit. Removing the last non-pinyin character can resume them without replay.
     private var identifier: String?
     var isIdentifier: Bool { identifier != nil }
 
@@ -363,8 +363,7 @@ final class RimeSession {
         case 0xffff:
             guard caret < bytes.count else { return true }
             bytes.remove(at: caret)
-        case 0x5f, 97...122, 0x27,
-             65...90 where isIdentifier,
+        case 0x5f, 65...90, 97...122, 0x27,
              48...57 where isIdentifier:
             bytes.insert(UInt8(key), at: caret)
             caret += 1
@@ -372,17 +371,15 @@ final class RimeSession {
         }
         if bytes.isEmpty { clear(); return true }
         let input = String(decoding: bytes, as: UTF8.self)
-        if key == 0x5f || isIdentifier {
-            if !bytes.allSatisfy({ (97...122).contains($0) || $0 == 0x27 }) {
-                identifier = input
-                editCaret = caret
-                return true
-            }
-            if input == spelling {
-                identifier = nil
-                editCaret = caret == bytes.count ? nil : caret
-                return true
-            }
+        if !bytes.allSatisfy({ (97...122).contains($0) || $0 == 0x27 }) {
+            identifier = input
+            editCaret = caret
+            return true
+        }
+        if isIdentifier && input == spelling {
+            identifier = nil
+            editCaret = caret == bytes.count ? nil : caret
+            return true
         }
         guard api.set_input(id, input) != 0 else { return false }
         identifier = nil
@@ -395,8 +392,9 @@ final class RimeSession {
         updatePrivacy()
         applyPending()
         guard id != 0, error == nil, let value = Int32(exactly: key) else { return false }
-        // Never pass "_" through to the schema's em dash mapping.
-        if key == 0x5f || isIdentifier { return edit(key) }
+        // Rime can commit the conversion while declining a capital, or
+        // turn "_" into a dash. Keep the original spelling editable instead.
+        if key == 0x5f || (65...90).contains(key) || isIdentifier { return edit(key) }
         if editCaret != nil && edit(key) { return true }
         if key == 0xff55 || key == 0xff56 {
             let state = snapshot

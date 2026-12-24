@@ -382,6 +382,23 @@ private final class TestInput: NSObject, IMKTextInput {
         session.finish()
         check("foo_bar")
         print("PASS: underscore preserves the raw candidate and marked range, page, highlight, click and blur")
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+            type("haer")
+            send(String(letter), flags: .shift)
+            let identifier = "haer" + String(letter)
+            precondition(sender.committed.isEmpty && sender.marked == identifier)
+            precondition(visibleCandidates().map(\.toolTip) == [identifier])
+            escape()
+            check("")
+        }
+        type("nihao")
+        let original = visibleCandidates().map(\.toolTip)
+        send("I", code: kVK_ANSI_I, flags: .shift)
+        send("\u{7f}", code: kVK_Delete)
+        precondition(visibleCandidates().map(\.toolTip) == original)
+        space()
+        check("你好")
+        print("PASS: all 26 uppercase suffixes keep the spelling, Esc cancels and Backspace restores pinyin")
         layout.anglePaging = false
         layout.commaPaging = false
         for character in "<>,.".utf8 {
