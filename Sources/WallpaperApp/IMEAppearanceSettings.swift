@@ -723,8 +723,6 @@ struct IMEAppearanceSettings: View {
                     .accessibilityIdentifier("ime.anglePaging")
                 Toggle(imeText(", . 翻页", ", . Page"), isOn: $style.commaPaging)
                     .accessibilityIdentifier("ime.commaPaging")
-                Toggle(imeText("- = 翻页", "- = Page"), isOn: $style.equalsPaging)
-                    .accessibilityIdentifier("ime.equalsPaging")
             }
             Text(imeText("单按 Shift 切换中英文。组词时按 Shift 加逗号或句号换行，越过首末行会翻页。",
                          "Tap Shift for English or Chinese. Shift with comma or period moves by row and across pages."))

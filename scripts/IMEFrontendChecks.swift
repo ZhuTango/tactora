@@ -68,6 +68,9 @@ private final class TestInput: NSObject, IMKTextInput {
         precondition(visiblePanel()?.ignoresMouseEvents == true && visiblePanel()?.canBecomeKey == false)
         event(kVK_ANSI_N, [], "n")
         event(kVK_ANSI_Comma, [], ",")
+        event(kVK_ANSI_Minus, [], "-")
+        event(kVK_ANSI_Equal, [], "=")
+        event(kVK_ANSI_Equal, .shift, "+")
         event(kVK_Space, [], " ")
         event(kVK_ANSI_1, [], "1")
         event(kVK_RightShift, .shift)
@@ -241,9 +244,9 @@ private final class TestInput: NSObject, IMKTextInput {
         type("ni")
         let firstPage = visibleCandidates().map(\.toolTip)
         precondition(firstPage.count == 5 && firstPage[0] == "你")
-        send("=")
+        send("", code: kVK_PageDown)
         precondition(visibleCandidates().map(\.toolTip) != firstPage)
-        send("-")
+        send("", code: kVK_PageUp)
         precondition(visibleCandidates().map(\.toolTip) == firstPage)
         send("", code: kVK_DownArrow)
         space()
@@ -322,7 +325,7 @@ private final class TestInput: NSObject, IMKTextInput {
         acceptCandidate(1)
         type("ni")
         let backTo = visibleCandidates().map(\.toolTip)
-        send("=")
+        send("", code: kVK_PageDown)
         send(",", code: kVK_ANSI_Comma, flags: .shift) // Physical shortcut, unshifted text.
         precondition(visibleCandidates().map(\.toolTip) == backTo)
         acceptCandidate(6)
@@ -340,10 +343,23 @@ private final class TestInput: NSObject, IMKTextInput {
         check("，")
         nextRow()
         check("》")
+        for (symbol, code, shifted) in [("-", kVK_ANSI_Minus, false), ("=", kVK_ANSI_Equal, false),
+                                       ("+", kVK_ANSI_Equal, true), ("-", kVK_ANSI_KeypadMinus, false),
+                                       ("+", kVK_ANSI_KeypadPlus, false)] {
+            let flags: NSEvent.ModifierFlags = shifted ? .shift : []
+            send(symbol, code: code, flags: flags, consume: false)
+            check("")
+            type("ni")
+            send("", code: kVK_PageDown)
+            let word = visibleCandidates()[0].toolTip!
+            send(symbol, code: code, flags: flags, consume: false)
+            check(word)
+            precondition(visiblePanel() == nil)
+        }
+        print("PASS: minus, equals and plus pass to the client after confirming the current page's candidate")
         layout.anglePaging = false
         layout.commaPaging = false
-        layout.equalsPaging = false
-        for character in "<>,.-=".utf8 {
+        for character in "<>,.".utf8 {
             let key = IMEKey.resolve(code: 0, text: String(UnicodeScalar(character)), flags: [],
                                      composing: true, ai: false, waiting: false, previewing: false,
                                      appearance: layout)

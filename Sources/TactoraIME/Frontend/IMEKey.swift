@@ -28,6 +28,11 @@ enum IMEKey: Equatable {
         if !modifiers.isDisjoint(with: [.command, .control, .option]) || flags.contains(.capsLock) {
             return composing ? .finishAndPass : .pass
         }
+        // Rime can clear the preedit before declining an unmapped symbol.
+        // Confirm the highlighted candidate first, then let the app type it.
+        if text == "-" || text == "=" || text == "+" {
+            return composing ? .finishAndPass : .pass
+        }
         if composing {
             switch code {
             case kVK_Escape: return .escape
@@ -46,10 +51,6 @@ enum IMEKey: Equatable {
                 let previous = text == "<" || (modifiers == .shift && code == kVK_ANSI_Comma)
                 let next = text == ">" || (modifiers == .shift && code == kVK_ANSI_Period)
                 if previous || next { return waiting || previewing ? .wait : .moveRow(forward: next) }
-            }
-            if appearance.equalsPaging {
-                if text == "-" { return .send(0xff55) }
-                if text == "=" { return .send(0xff56) }
             }
             if appearance.commaPaging && modifiers.isEmpty {
                 if text == "," { return .send(0xff55) }

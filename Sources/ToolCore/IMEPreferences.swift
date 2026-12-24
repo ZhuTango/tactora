@@ -214,7 +214,6 @@ struct IMEAppearance: Codable, Equatable {
     var showPortrait = true
     var anglePaging = true
     var commaPaging = false
-    var equalsPaging = true
 
     var normalized: Self {
         var style = self

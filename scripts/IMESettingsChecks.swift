@@ -99,6 +99,9 @@ struct IMESettingsChecks {
         let oldConfig = #"{"anglePaging":true,"commaPaging":true,"equalsPaging":true,"fontSize":13,"pageSize":9,"perRow":9,"showHeader":true,"showNumbers":true,"showPortrait":true,"skin":"changli","spacing":"compact"}"#
         var compact = try JSONDecoder().decode(IMEAppearance.self, from: Data(oldConfig.utf8))
         precondition(compact.changli == .flame && compact.aiShortcuts == .controlLetters)
+        precondition(compact.anglePaging && compact.commaPaging && compact.perRow == 9)
+        let migrated = try JSONEncoder().encode(compact)
+        precondition(!String(decoding: migrated, as: UTF8.self).contains("equalsPaging"))
         IMEPreferences.appearance = compact
         settle()
         try snap("gallery")
