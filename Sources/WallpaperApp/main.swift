@@ -83,6 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            }) { NSApp.terminate(nil); return }
         controller = WallpaperController(automaticallyPauseWhenOccluded:
             UserDefaults.standard.object(forKey: "pauseWhenCovered") as? Bool ?? true, legacyDefaults: .standard)
+        controller?.desktopStillRoot = DisplayConfigurationStore.applicationStore.url
+            .deletingLastPathComponent().appendingPathComponent("DesktopStills", isDirectory: true)
         NSApp.applicationIconImage = ToolIcon.appImage(size: 256)
         keepAwake.onChange = { [weak self] in self?.updateMenu() }
         permissions.openKeyboard = { [weak self] in self?.showKeyboardSettings() }

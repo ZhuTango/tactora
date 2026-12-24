@@ -268,3 +268,36 @@ final class ProxyLease {
         }
     }
 }
+
+struct ProxyStartupRetry {
+    private var next: ContinuousClock.Instant?
+    private var verification: ContinuousClock.Instant?
+    private var delay = 1
+
+    mutating func connected(now: ContinuousClock.Instant = .now) {
+        next = nil
+        verification = now.advanced(by: .seconds(12))
+    }
+
+    // Network services can be reconfigured immediately after login. Check once,
+    // never fight subsequent user changes or replace another client's settings.
+    mutating func needsRepair(active: Bool, conflict: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let verification, now >= verification else { return false }
+        self.verification = nil
+        return now < verification.advanced(by: .seconds(30)) && !active && !conflict
+    }
+
+    var ready: Bool { next.map { $0 <= .now } ?? false }
+    var pending: Bool { next != nil }
+
+    mutating func failed(_ error: Error, now: ContinuousClock.Instant = .now) {
+        switch error as? ProxySystemError {
+        case .unavailable, .busy:
+            next = now.advanced(by: .seconds(delay))
+            delay = min(30, delay * 2)
+        default:
+            // Never repeat authorization requests or override a competing proxy.
+            next = nil
+        }
+    }
+}

@@ -3,6 +3,26 @@ import Foundation
 @main
 struct Checks {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--desktop-still-only") {
+            let source = try await EngineChecks().makeVideo()
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: folder)
+            }
+            let first = try await DesktopStill.prepare(source: source, folder: folder)
+            try WallpaperEngine.validatePhoto(first)
+            let repeated = try await DesktopStill.prepare(source: source, folder: folder)
+            precondition(first == repeated)
+            try Data().write(to: first)
+            let repaired = try await DesktopStill.prepare(source: source, folder: folder)
+            try WallpaperEngine.validatePhoto(repaired)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 123)], ofItemAtPath: source.path)
+            let changed = try await DesktopStill.prepare(source: source, folder: folder)
+            precondition(changed != first)
+            print("PASS: video still generation, reuse, repair and replacement")
+            return
+        }
         if CommandLine.arguments.contains("--wallpaper-recovery-only") {
             try await checkWallpaperStartupRecovery()
             return

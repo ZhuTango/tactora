@@ -170,6 +170,19 @@ final class ProxyModel: ObservableObject {
         updateResume = nil
     }
 
+    // Retry from normal polling, leaving the controls usable while Wi-Fi connects.
+    private var systemRetry = ProxyStartupRetry()
+
+    private func restoreSystemProxy() async throws {
+        do {
+            try await engine.useSystem(true)
+            systemRetry.connected()
+        } catch {
+            systemRetry.failed(error)
+            throw error
+        }
+    }
+
     func launch(resuming lease: ProxyUpdateLease? = nil, fromUpdate: Bool = false) {
         updateResume = lease
         run { [self] in
@@ -185,7 +198,7 @@ final class ProxyModel: ObservableObject {
                 try await launchEngine()
                 var systemFailure: Error?
                 if saved.autoSystem {
-                    do { try await engine.useSystem(true) }
+                    do { try await restoreSystemProxy() }
                     catch { systemFailure = error }
                 }
                 if restoreTun && tun.serviceReady {
@@ -300,7 +313,7 @@ final class ProxyModel: ObservableObject {
             delays = [:]
         }
         if newProcess {
-            if state.api == nil { tun.stop() }
+            if state.api == nil { systemRetry = ProxyStartupRetry(); tun.stop() }
             polling?.cancel()
             polling = nil
             usage.stop()
@@ -387,10 +400,22 @@ final class ProxyModel: ObservableObject {
 
     func clearHistory() { usage.clear() }
     func start() { run { [self] in try await launchEngine(); if page == 1 { page = 5 } } }
-    func stop() { run { [self] in tun.stop(); try await engine.stop() } }
+    func stop() {
+        run { [self] in
+            systemRetry = ProxyStartupRetry()
+            tun.stop()
+            try await engine.stop()
+            // Explicit stop is different from releasing ownership during logout.
+            if library.autoStart {
+                restoreTun = false
+                try await engine.options(start: true, system: false, update: library.autoUpdate)
+            }
+        }
+    }
     func systemProxy(_ enabled: Bool) {
         run { [self] in
             if enabled && !running { try await launchEngine() }
+            systemRetry = ProxyStartupRetry()
             try await engine.useSystem(enabled)
             if library.autoStart { try await engine.options(start: true, system: enabled, update: library.autoUpdate) }
         }
@@ -424,6 +449,7 @@ final class ProxyModel: ObservableObject {
         run { [self] in
             let restoreSystem = system ?? (start == true ? self.system : library.autoSystem)
             try await engine.options(start: start ?? library.autoStart, system: restoreSystem, update: update ?? library.autoUpdate)
+            if start == false || !restoreSystem { systemRetry = ProxyStartupRetry() }
             if start == true { restoreTun = tun.enabled }
         }
     }
@@ -518,10 +544,23 @@ final class ProxyModel: ObservableObject {
 
     func sample() async {
         guard let api, !busy, !sampling, !quitting else { return }
+        reflectSystem()
+        if system, library.autoStart, library.autoSystem,
+           systemRetry.needsRepair(active: systemActive, conflict: anotherProxy) {
+            run { [self] in
+                try await engine.useSystem(false)
+                try Task.checkCancellation()
+                try await engine.useSystem(true)
+            }
+            return
+        }
+        if systemRetry.ready, library.autoStart, library.autoSystem, !system {
+            run { [self] in try await restoreSystemProxy() }
+            return
+        }
         let current = generation
         sampling = true
         defer { sampling = false }
-        reflectSystem()
         do {
             let needsNodes = windowVisible || quickVisible || (showStatus && showStatusNode)
             if needsNodes && (snapshot == nil || lastSnapshot.timeIntervalSinceNow < -30) {

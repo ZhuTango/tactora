@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 final class WallpaperController {
     private let store: DisplayConfigurationStore
     private let connected: @MainActor () -> [DisplayTarget]
+    var desktopStillRoot: URL?
+    private var stillTasks: [String: Task<Void, Never>] = [:]
     private var revision = 0
     private var rotationTimer: Timer?
     private var deadlines: [String: Date] = [:]
@@ -155,6 +157,7 @@ final class WallpaperController {
         guard featureEnabled != enabled else { return }
         featureEnabled = enabled
         if !enabled {
+            cancelStills()
             rotationTimer?.invalidate(); rotationTimer = nil
             deadlines.removeAll(); revision += 1
             for engine in groups.values { engine.clear() }
@@ -165,6 +168,7 @@ final class WallpaperController {
 
     func shutdown() {
         terminated = true
+        cancelStills()
         rotationTimer?.invalidate()
         deadlines.removeAll()
         revision += 1
@@ -306,6 +310,40 @@ final class WallpaperController {
         onChange?()
     }
 
+    private func cancelStills() {
+        for task in stillTasks.values { task.cancel() }
+        stillTasks.removeAll()
+    }
+
+    private func updateStills() {
+        guard let root = desktopStillRoot else { return }
+        cancelStills()
+        for display in displays {
+            let id = display.id
+            guard let config = configurations[id], config.kind == .video, !config.stopped,
+                  groups[Self.videoKey(config)] != nil else { continue }
+            let folder = root.appendingPathComponent(id, isDirectory: true)
+            stillTasks[id] = Task { [weak self] in
+                do {
+                    let file = try await DesktopStill.prepare(source: config.url, folder: folder)
+                    try Task.checkCancellation()
+                    guard let self, self.configurations[id] == config,
+                          let screen = self.connected().first(where: { $0.id == id })?.screen else { return }
+                    if NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL != file.standardizedFileURL {
+                        try WallpaperEngine(screens: [screen]).setPhoto(file)
+                    }
+                    // Only retire old stills after macOS has accepted the replacement.
+                    for old in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+                        where old.pathExtension == "jpg" && old.lastPathComponent != file.lastPathComponent {
+                        try? FileManager.default.removeItem(at: old)
+                    }
+                } catch is CancellationError {} catch {
+                    if !Task.isCancelled { NSLog("Desktop still: %@", error.localizedDescription) }
+                }
+            }
+        }
+    }
+
     private func rebuildPlayback() async {
         guard featureEnabled, !terminated else { return }
         revision += 1
@@ -357,6 +395,6 @@ final class WallpaperController {
                 for display in targets { errors[display.id] = error.localizedDescription; preparing.remove(display.id) }
             }
         }
-        if current == revision { scheduleRotation(); onChange?() }
+        if current == revision { updateStills(); scheduleRotation(); onChange?() }
     }
 }

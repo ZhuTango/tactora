@@ -438,7 +438,28 @@ struct ProxyUIChecks {
         nodeOnly.launch(resuming: nil, fromUpdate: true)
         try await nodeOnly.waitForUpdateResume()
         precondition(!nodeOnly.running && nodeOnly.library.autoStart)
+        nodeOnly.options(system: true)
+        for _ in 0..<100 where nodeOnly.busy { try await Task.sleep(nanoseconds: 50_000_000) }
+        nodeOnly.restoreTun = true
         _ = await nodeOnly.shutdown()
+        let saved = await engine.library
+        precondition(saved.autoSystem && defaults.bool(forKey: "proxy.restoreTun"))
+        let stopped = ProxyModel(engine: engine, defaults: defaults)
+        stopped.launch(fromUpdate: true)
+        try await stopped.waitForUpdateResume()
+        stopped.start()
+        for _ in 0..<100 where stopped.busy { try await Task.sleep(nanoseconds: 50_000_000) }
+        precondition(stopped.running)
+        stopped.stop()
+        for _ in 0..<100 where stopped.busy { try await Task.sleep(nanoseconds: 50_000_000) }
+        precondition(!stopped.running && !stopped.library.autoSystem && !stopped.restoreTun)
+        _ = await stopped.shutdown()
+        let restarted = ProxyModel(engine: engine, defaults: defaults)
+        restarted.launch()
+        for _ in 0..<100 where restarted.busy { try await Task.sleep(nanoseconds: 50_000_000) }
+        precondition(restarted.running && !restarted.system && !restarted.tun.enabled && restarted.error == nil)
+        _ = await restarted.shutdown()
+        print("PASS: shutdown retains routing choices, explicit stop leaves both routes off on restart")
         print("PASS: upgrade preserves a manually stopped core without changing auto-start")
         print("PASS: independent menu bar preferences, MATCH node, global and direct routing, stop and restart")
         print("PASS: empty state, real core, selection, reload, modes, restart, profiles, ten pages, quick panel, light/Chinese + dark/English minimum size and cleanup")

@@ -34,6 +34,27 @@ private enum ProxySystemChecks {
     }
 
     static func main() throws {
+        var retry = ProxyStartupRetry()
+        precondition(!retry.pending)
+        retry.failed(ProxySystemError.unavailable, now: .now - .seconds(2))
+        precondition(retry.ready)
+        retry.failed(ProxySystemError.busy)
+        precondition(retry.pending && !retry.ready)
+        for error in [ProxySystemError.conflict, .authorization, .journal, .apply, .restore, .helper] {
+            retry.failed(ProxySystemError.unavailable)
+            retry.failed(error)
+            precondition(!retry.pending)
+        }
+        let now = ContinuousClock.now
+        for (active, conflict, expected) in [(true, false, false), (false, true, false), (false, false, true)] {
+            retry.connected(now: now)
+            precondition(!retry.needsRepair(active: false, conflict: false, now: now))
+            precondition(retry.needsRepair(active: active, conflict: conflict, now: now + .seconds(15)) == expected)
+            precondition(!retry.needsRepair(active: false, conflict: false, now: now + .seconds(16)))
+        }
+        retry.connected(now: now)
+        precondition(!retry.needsRepair(active: false, conflict: false, now: now + .seconds(60)))
+        print("PASS: network readiness retry and one-time startup verification")
         let args = CommandLine.arguments
         if (args[0] as NSString).lastPathComponent == "TactoraProxyGuard" {
             let backend = StubPreferences()
