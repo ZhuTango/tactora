@@ -79,8 +79,8 @@ struct IMEPunctuation {
         guard enabled && !raw.isEmpty else { return false }
         let url = (text == ":" && ["http","https","ftp"].contains(raw)) ||
             (text == "." && ["www","git","api","docs","mail","localhost","github","gitlab"].contains(raw))
-        // An underscore only continues ASCII after explicit raw input or
-        // inside an existing token. It must not turn pinyin back into letters.
+        // Leave underscores in pending pinyin to the editable identifier
+        // handler. Only explicit raw input or an existing ASCII token passes through.
         if url || text == "@" || text == "`" {
             asciiToken = true
             return true

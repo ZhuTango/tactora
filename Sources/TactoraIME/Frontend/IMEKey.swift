@@ -8,7 +8,8 @@ enum IMEKey: Equatable {
     // Modified events may carry symbols or control characters. Identify the physical
     // keys, and keep other shortcuts (including Option + arrows) available to the app.
     static func resolve(code: Int, text: String, flags: NSEvent.ModifierFlags, composing: Bool,
-                        ai: Bool, waiting: Bool, previewing: Bool, appearance: IMEAppearance) -> Self {
+                        ai: Bool, waiting: Bool, previewing: Bool, appearance: IMEAppearance,
+                        identifier: Bool = false) -> Self {
         let modifiers = flags.intersection([.command, .control, .option, .shift])
         if ai && composing && !flags.contains(.capsLock) {
             let keys: [Int]
@@ -28,9 +29,23 @@ enum IMEKey: Equatable {
         if !modifiers.isDisjoint(with: [.command, .control, .option]) || flags.contains(.capsLock) {
             return composing ? .finishAndPass : .pass
         }
-        // Commit the highlighted candidate before passing these literal keys
-        // to the app. Rime maps "_" to an em dash and can drop unmapped keys.
-        if text == "-" || text == "_" || text == "=" || text == "+" {
+        // Recognize identifiers before digits are interpreted as candidate indices.
+        if text == "_" { return composing ? .send(0x5f) : .pass }
+        if identifier {
+            switch code {
+            case kVK_Escape: return .escape
+            case kVK_Delete: return .send(0xff08)
+            case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter: return .select(0)
+            case kVK_UpArrow, kVK_DownArrow, kVK_LeftArrow, kVK_RightArrow,
+                 kVK_PageUp, kVK_PageDown: return .wait
+            default: break
+            }
+            if let c = text.first, text.count == 1, let ascii = c.asciiValue, c.isLetter || c.isNumber {
+                return .send(Int(ascii))
+            }
+            return .finishAndPass
+        }
+        if text == "-" || text == "=" || text == "+" {
             return composing ? .finishAndPass : .pass
         }
         if composing {

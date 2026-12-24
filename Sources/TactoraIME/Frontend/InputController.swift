@@ -331,7 +331,9 @@ final class IMEComposition: NSObject {
         if event.type == .keyDown { pairs.cancel() }
         if !active { activate() }
         synchronizePrivacy()
-        if app == CodexShift.target && event.type == .keyDown { CodexShift.shared.beforeKeyDown() }
+        if app == CodexShift.target && event.type == .keyDown {
+            CodexShift.shared.beforeKeyDown(shifted: event.modifierFlags.contains(.shift))
+        }
         if shiftTap.observe(event), CodexShift.shared.claimNativeTap() {
             toggleLanguage()
         }
@@ -351,8 +353,9 @@ final class IMEComposition: NSObject {
             return nil
         }()
         let key = IMEKey.resolve(code: Int(event.keyCode), text: event.characters ?? "",
-                                 flags: event.modifierFlags, composing: marked, ai: mode == .ai,
-                                 waiting: request != nil, previewing: preview != nil, appearance: appearance)
+                                 flags: event.modifierFlags, composing: marked, ai: mode == .ai && !engine.isIdentifier,
+                                 waiting: request != nil, previewing: preview != nil, appearance: appearance,
+                                 identifier: engine.isIdentifier)
         switch key {
         case .pass: return false
         case .finishAndPass: finish(); return false
@@ -426,7 +429,7 @@ final class IMEComposition: NSObject {
         guard active, marked, let engine, let input = client() else { return }
         cancelRequest()
         let items = engine.snapshot.candidates
-        if items.isEmpty && index == 0 {
+        if (engine.isIdentifier || items.isEmpty) && index == 0 {
             finish()
         } else {
             var state = engine.snapshot
@@ -464,7 +467,7 @@ final class IMEComposition: NSObject {
         input.setMarkedText(preedit, selectionRange: NSRange(location: min(preedit.utf16.count, max(0,state.caret ?? preedit.utf16.count)), length: 0),
                             replacementRange: selection)
         present(state, to: input)
-        if feedback == nil { scheduleSuggestion(state) }
+        if feedback == nil && !engine.isIdentifier { scheduleSuggestion(state) }
     }
 
     private func present(_ snapshot: RimeSnapshot, to input: IMKTextInput) {
@@ -477,7 +480,7 @@ final class IMEComposition: NSObject {
             if self.extra.visible { self.acceptExtra(index) } else { self.select(index) }
         }
         panel.onAction = nil
-        if !extra.visible && !privateMode {
+        if !extra.visible && !privateMode && engine?.isIdentifier != true {
             panel.onAction = { [weak self] index, action in self?.manage(index, action) }
         }
         panel.display(snapshot, mode: mode, feedback: feedback, caret: caret, clientLevel: Int(input.windowLevel()),
@@ -730,6 +733,14 @@ private extension IMEComposition {
             _ = engine.moveCaret(code == kVK_ANSI_B ? -1 : 1)
             render(input)
             return true
+        }
+        if engine.isIdentifier {
+            if mods.isEmpty && (code == kVK_LeftArrow || code == kVK_RightArrow) {
+                _ = engine.moveCaret(code == kVK_LeftArrow ? -1 : 1)
+                render(input)
+                return true
+            }
+            return nil
         }
         if marked && mods.isEmpty && code == kVK_Tab, case .suggestion(let value) = feedback {
             cancelRequest()

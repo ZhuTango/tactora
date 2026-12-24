@@ -60,29 +60,29 @@ final class CodexShift: NSObject {
 
     /// A letter can reach IMK before the first timer tick after Shift-up.
     /// Reconcile that edge first so the first English letter is passed through.
-    func beforeKeyDown() {
-        if timer != nil { sample(beforeKey: true) }
+    func beforeKeyDown(shifted: Bool) {
+        if timer != nil { sample(delivery: shifted ? .shifted : .plain) }
     }
 
-    private func sample(beforeKey: Bool = false) {
+    private func sample(delivery: ShiftStateFallback.Delivery? = nil) {
         let changes = count(.flagsChanged)
-        guard lastChange != changes else { return }
+        // A chord can reach IMK after the timer has sampled Shift-down.
+        // Cancel that tap even when the modifier serial has not changed.
+        guard lastChange != changes || delivery == .shifted else { return }
         lastChange = changes
         guard selected else { stop(); return }
         let flags = CGEventSource.flagsState(.combinedSessionState)
         let now = ProcessInfo.processInfo.systemUptime
-        let stamp = now - CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .flagsChanged)
+        let changeAge = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .flagsChanged)
         let clicks = count(.leftMouseDown) &+ count(.rightMouseDown) &+ count(.otherMouseDown)
         guard !IsSecureEventInputEnabled(), NSEvent.pressedMouseButtons == 0 else {
             fallback = ShiftStateFallback()
             return
         }
-        var keys = count(.keyDown)
-        if beforeKey && !flags.contains(.maskShift) &&
-            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < now - stamp {
-            keys &-= 1
-        }
-        guard fallback.observe(flags, stamp: stamp, changes: changes, keys: keys, clicks: clicks),
+        let keys = count(.keyDown)
+        let keyAge = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        guard fallback.observe(flags, stamp: now - changeAge, changes: changes, keys: keys, clicks: clicks,
+                               keyAfterChange: keyAge <= changeAge, delivery: delivery),
               gate.claim(changes, at: now) else { return }
         if let composition {
             composition.toggleLanguage()

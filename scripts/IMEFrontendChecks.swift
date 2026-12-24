@@ -343,7 +343,7 @@ private final class TestInput: NSObject, IMKTextInput {
         check("，")
         nextRow()
         check("》")
-        for (symbol, code, shifted) in [("-", kVK_ANSI_Minus, false), ("_", kVK_ANSI_Minus, true),
+        for (symbol, code, shifted) in [("-", kVK_ANSI_Minus, false),
                                        ("=", kVK_ANSI_Equal, false),
                                        ("+", kVK_ANSI_Equal, true), ("-", kVK_ANSI_KeypadMinus, false),
                                        ("+", kVK_ANSI_KeypadPlus, false)] {
@@ -357,7 +357,31 @@ private final class TestInput: NSObject, IMKTextInput {
             check(word)
             precondition(visiblePanel() == nil)
         }
-        print("PASS: minus, underscore, equals and plus pass to the client after confirming the current page's candidate")
+        print("PASS: minus, equals and plus pass to the client after confirming the current page's candidate")
+        send("_", code: kVK_ANSI_Minus, flags: .shift, consume: false)
+        check("")
+        type("ni")
+        send("", code: kVK_PageDown)
+        send("", code: kVK_DownArrow)
+        let page = visibleCandidates().map(\.toolTip)
+        send("_", code: kVK_ANSI_Minus, flags: .shift)
+        precondition(sender.marked == "ni_" && visibleCandidates().map(\.toolTip) == ["ni_"])
+        send("\u{7f}", code: kVK_Delete)
+        precondition(visibleCandidates().map(\.toolTip) == page)
+        space()
+        check(page[1]!)
+        type("nihao")
+        send("_", code: kVK_ANSI_Minus, flags: .shift)
+        type("1231")
+        precondition(sender.committed.isEmpty && sender.marked == "nihao_1231")
+        precondition(visibleCandidates().map(\.toolTip) == ["nihao_1231"])
+        visibleCandidates()[0].performClick(nil)
+        check("nihao_1231")
+        precondition(visiblePanel() == nil)
+        type("foo_bar")
+        session.finish()
+        check("foo_bar")
+        print("PASS: underscore preserves the raw candidate and marked range, page, highlight, click and blur")
         layout.anglePaging = false
         layout.commaPaging = false
         for character in "<>,.".utf8 {

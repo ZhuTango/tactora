@@ -102,37 +102,85 @@ private final class PairEditor: NSObject, IMKTextInput {
             key(nil, kVK_Shift, [], consumed: false)
         }
         func type(_ spelling: String) { for c in spelling { key(String(c)) } }
-        func underscore() {
+        func underscore(composing: Bool = true) {
             key(nil, kVK_Shift, .shift, consumed: false)
-            key("_", kVK_ANSI_Minus, .shift, consumed: false)
-            editor.insertText("_") // The client handles the unconsumed key.
+            key("_", kVK_ANSI_Minus, .shift, consumed: composing)
+            if !composing { editor.insertText("_") }
             key(nil, kVK_Shift, [], consumed: false)
             precondition(!IMEComposition.directEnglish)
         }
-        func checkUnderscore(selectFirst: Bool) {
-            editor.load()
+        func checkIdentifier() {
+            editor.load("你好", "🍑")
             type("nihao")
-            if selectFirst { key(" ", kVK_Space) }
             underscore()
-            editor.expect("你好_")
-            type("shijie")
-            precondition(editor.markedRange().location == 3)
+            var literal = "nihao_"
+            for c in "1231" {
+                precondition(editor.markedRange() == NSRange(location: 2, length: literal.utf16.count))
+                key(String(c))
+                literal.append(c)
+            }
+            precondition(editor.text == "你好nihao_1231🍑" &&
+                         editor.markedRange() == NSRange(location: 2, length: 10) &&
+                         editor.selectedRange() == NSRange(location: 12, length: 0))
             key(" ", kVK_Space)
-            editor.expect("你好_世界")
+            editor.expect("你好nihao_1231", "🍑")
+            type("nihao")
+            precondition(editor.markedRange().location == 12)
+            key(" ", kVK_Space)
+            editor.expect("你好nihao_1231你好", "🍑")
         }
-        checkUnderscore(selectFirst: false)
-        checkUnderscore(selectFirst: true)
+        checkIdentifier()
+        editor.load("你好")
+        type("nihao")
+        underscore()
+        underscore()
+        type("Ab09")
+        precondition(editor.text == "你好nihao__Ab09")
+        key("\u{1b}", kVK_Escape)
+        editor.expect("你好")
+        type("foo")
+        underscore()
+        type("bar")
+        key("\r", kVK_Return)
+        editor.expect("你好foo_bar")
+        editor.load()
+        type("nihao_12")
+        key("", kVK_LeftArrow)
+        key("0", kVK_ANSI_0)
+        precondition(editor.text == "nihao_102" && editor.selectedRange().location == 8)
+        key("", kVK_ForwardDelete)
+        key("", kVK_Delete)
+        key("", kVK_Delete)
+        precondition(editor.text == "nihao_" && editor.markedRange() == NSRange(location: 0, length: 6))
+        key("", kVK_Delete)
+        key(" ", kVK_Space)
+        editor.expect("你好")
+        editor.load()
+        type("ni_hao")
+        for _ in 0..<3 { key("", kVK_LeftArrow) }
+        key("", kVK_Delete)
+        key(" ", kVK_Space)
+        editor.expect("你好")
+        editor.load()
+        type("nihao")
+        key(" ", kVK_Space)
+        underscore(composing: false)
+        editor.expect("你好_")
+        type("shijie")
+        precondition(editor.markedRange().location == 3)
+        key(" ", kVK_Space)
+        editor.expect("你好_世界")
         editor.load()
         type("foo")
         key("\r", kVK_Return)
-        underscore()
+        underscore(composing: false)
         for c in "bar" {
             key(String(c), consumed: false)
             editor.insertText(String(c))
         }
         key(" ", kVK_Space, consumed: false)
         editor.expect("foo_bar")
-        print("PASS: underscore confirms active pinyin or follows a selection and keeps Chinese composition")
+        print("PASS: underscore keeps an editable ASCII identifier, digits, Esc, Return and next Chinese phrase")
 
         let keyboardPairs = [
             ("[", "]", "【", "】", kVK_ANSI_LeftBracket, kVK_ANSI_RightBracket, false),
@@ -248,7 +296,7 @@ private final class PairEditor: NSObject, IMKTextInput {
         options.punctuation = false
         try options.save()
         session.activate()
-        checkUnderscore(selectFirst: false)
+        checkIdentifier()
         editor.load()
         key("[", kVK_ANSI_LeftBracket)
         editor.expect("【")
