@@ -3,7 +3,7 @@ import Security
 import SystemConfiguration
 
 enum ProxySystemError: Int32, LocalizedError {
-    case unavailable = 30, conflict, authorization, busy, journal, apply, restore, helper
+    case unavailable = 30, conflict, authorization, busy, journal, apply, restore, helper, approval
 
     var errorDescription: String? {
         switch self {
@@ -14,19 +14,26 @@ enum ProxySystemError: Int32, LocalizedError {
         case .journal: return "无法读写系统代理恢复记录。请检查方寸的数据目录。"
         case .apply: return "macOS 未能应用系统代理设置。"
         case .restore: return "系统代理尚未恢复。请重试关闭，或在系统设置的网络代理中检查本地代理。"
-        case .helper: return "无法启动系统代理保护进程，请检查方寸安装包。"
+        case .approval: return Locale.preferredLanguages.first?.hasPrefix("zh") == false
+            ? "Allow the system proxy service in Proxy Settings, then enable System Proxy."
+            : "请在「代理设置」中允许系统代理后台服务，再开启系统代理。"
+        case .helper: return "系统代理后台服务连接失败，请在「代理设置」中检查授权。"
         }
     }
 }
 
-// All calls are serialized by the proxy controller. The helper runs as the
-// logged-in user, holds the authorization and restores on EOF, even after a crash.
+// The legacy FIFO is accepted only when adopting a live pre-245 guard.
+// New sessions are tied to the runner, whose FIFO is already held across upgrades.
 final class ProxySystem {
     private let directory: URL
     private let recoveryBackend: () -> ProxyPreferences
     private var child: ProxyWorker?
+    private(set) var routedRunner: pid_t?
+    private let route: (Int, pid_t) throws -> Void
 
-    init(directory: URL, recoveryBackend: @escaping () -> ProxyPreferences = MacProxyPreferences.init) {
+    init(directory: URL, recoveryBackend: @escaping () -> ProxyPreferences = MacProxyPreferences.init,
+         route: @escaping (Int, pid_t) throws -> Void = ProxyRouting.request) {
+        self.route = route
         self.directory = directory
         self.recoveryBackend = recoveryBackend
     }
@@ -45,9 +52,26 @@ final class ProxySystem {
 
     // Keep ownership even if the user changes Wi-Fi / Ethernet mid-session.
     var isEnabled: Bool {
-        child?.isRunning == true || FileManager.default.fileExists(atPath: ProxyLease.record(in: directory).path)
+        routedRunner != nil || child?.isRunning == true || FileManager.default.fileExists(atPath: ProxyLease.record(in: directory).path)
     }
 
+    func enable(port: Int, runner: pid_t) throws {
+        guard !isEnabled else { throw ProxySystemError.busy }
+        do {
+            try route(port, runner)
+            routedRunner = runner
+        } catch {
+            // A lost acknowledgement must not leave an untracked route.
+            if error as? ProxySystemError == .helper || error as? ProxySystemError == .restore {
+                do { try route(0, runner) }
+                catch ProxySystemError.restore { routedRunner = runner }
+                catch { /* The daemon also releases on runner exit. */ }
+            }
+            throw error
+        }
+    }
+
+    #if LEGACY_GUARD_TEST
     func enable(port: Int) throws {
         guard (1...65535).contains(port) else { throw ProxySystemError.unavailable }
         guard !isEnabled else { throw ProxySystemError.busy }
@@ -69,7 +93,13 @@ final class ProxySystem {
         child = worker
     }
 
+    #endif
+
     func disable() throws {
+        if let runner = routedRunner {
+            try route(0, runner)
+            routedRunner = nil
+        }
         if let process = child {
             let result = process.stop()
             guard !process.isRunning else { throw ProxySystemError.busy }
@@ -81,7 +111,7 @@ final class ProxySystem {
     }
 
     func recover() throws {
-        guard child?.isRunning != true, isEnabled else { return }
+        guard routedRunner == nil, child?.isRunning != true, isEnabled else { return }
         try ProxyLease(directory: directory, backend: recoveryBackend()).restore()
     }
 }
@@ -109,12 +139,19 @@ final class MacProxyPreferences: ProxyPreferences {
     }
 
     func update(service id: String, restoring: Bool, _ edit: (inout [String: Any]) throws -> Void) throws {
-        if authorization == nil {
-            guard AuthorizationCreate(nil, nil, [], &authorization) == errAuthorizationSuccess else {
-                throw ProxySystemError.authorization
+        let preferences: SCPreferences?
+        if geteuid() == 0 {
+            preferences = SCPreferencesCreate(nil, "Tactora" as CFString, nil)
+        } else {
+            // A pre-245 user-owned journal can only be recovered as that user.
+            if authorization == nil {
+                guard AuthorizationCreate(nil, nil, [], &authorization) == errAuthorizationSuccess else {
+                    throw ProxySystemError.authorization
+                }
             }
+            preferences = SCPreferencesCreateWithAuthorization(nil, "Tactora" as CFString, nil, authorization)
         }
-        guard let prefs = SCPreferencesCreateWithAuthorization(nil, "Tactora" as CFString, nil, authorization),
+        guard let prefs = preferences,
               SCPreferencesLock(prefs, false) else {
             throw SCError() == kSCStatusPrefsBusy ? ProxySystemError.busy : ProxySystemError.authorization
         }
@@ -250,6 +287,7 @@ final class ProxyLease {
         } catch { throw ProxySystemError.restore }
     }
 
+    #if LEGACY_GUARD_TEST
     static func runGuard(directory: URL, port: Int, backend: ProxyPreferences) -> Int32 {
         signal(SIGPIPE, SIG_IGN)
         // The record may contain a previous proxy host. Keep it owner-only.
@@ -267,6 +305,7 @@ final class ProxyLease {
             return ((error as? ProxySystemError) ?? .helper).rawValue
         }
     }
+    #endif
 }
 
 struct ProxyStartupRetry {

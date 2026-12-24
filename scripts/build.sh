@@ -44,11 +44,27 @@ bash scripts/prepare-mihomo.sh
 cp .build/mihomo/mihomo "$APP/Contents/MacOS/mihomo"
 mkdir -p "$APP/Contents/Resources/Proxy"
 cp Resources/Proxy/*.txt "$APP/Contents/Resources/Proxy/"
-xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/WallpaperApp/Proxy{System,UpdateLease}.swift Sources/ProxyGuard/main.swift -o "$APP/Contents/MacOS/TactoraProxyGuard"
+# Preserve the approved daemon across upgrades unrelated to routing.
+routing_plist=Resources/LaunchDaemons/local.tango.macbglive.proxy-system.plist
+routing_sources=(Sources/WallpaperApp/Proxy{System,UpdateLease,Routing,TunProtocol}.swift Sources/ProxyGuard/*.swift)
+routing_flags=(-target "$(uname -m)-apple-macos13.0" -parse-as-library -O)
+routing_id=$(
+    { printf '%s\n' "${routing_flags[@]}" "$SIGNING_IDENTITY"; xcrun swiftc --version; xcrun --show-sdk-version
+      shasum -a 256 "${routing_sources[@]}" "$routing_plist"; } | shasum -a 256 | cut -d' ' -f1
+)
+routing_binary=Contents/MacOS/TactoraProxyGuard
+routing_stamp=Contents/Resources/ProxyGuard.sha256
+if [[ "$local_update" == 1 && -f "$installed_app/$routing_stamp" && "$(cat "$installed_app/$routing_stamp")" == "$routing_id" ]]; then
+    cp "$installed_app/$routing_binary" "$APP/$routing_binary"
+else
+    xcrun swiftc "${routing_flags[@]}" "${routing_sources[@]}" -o "$APP/$routing_binary"
+    codesign --force --options runtime --sign "$SIGNING_IDENTITY" --identifier local.tango.macbglive.TactoraProxyGuard "$APP/$routing_binary"
+fi
+printf '%s\n' "$routing_id" > "$APP/$routing_stamp"
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O \
     Sources/WallpaperApp/{ProxyUpdateLease,UpdateTransaction,UpdatePackage}.swift Sources/Updater/main.swift -o "$APP/Contents/MacOS/TactoraUpdater"
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/ProxyRunner/main.swift -o "$APP/Contents/MacOS/TactoraProxyRunner"
-for tool in mihomo TactoraProxyGuard TactoraProxyRunner TactoraUpdater; do
+for tool in mihomo TactoraProxyRunner TactoraUpdater; do
     codesign --force --sign "$SIGNING_IDENTITY" --identifier "local.tango.macbglive.$tool" "$APP/Contents/MacOS/$tool"
 done
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O -whole-module-optimization "${proxy_flags[@]}" Sources/WallpaperCore/*.swift Sources/ToolCore/*.swift Sources/WallpaperApp/*.swift -o "$APP/Contents/MacOS/Tactora"
@@ -56,7 +72,7 @@ xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O Sources/
 mkdir -p "$APP/Contents/Library/LaunchDaemons"
 xcrun swiftc -target "$(uname -m)-apple-macos13.0" -parse-as-library -O \
     Sources/WallpaperApp/ProxyTunProtocol.swift Sources/ProxyTunHelper/*.swift -o "$APP/Contents/MacOS/TactoraProxyTunHelper"
-cp Resources/LaunchDaemons/local.tango.macbglive.proxy-tun.plist "$APP/Contents/Library/LaunchDaemons/"
+cp Resources/LaunchDaemons/local.tango.macbglive.proxy-{system,tun}.plist "$APP/Contents/Library/LaunchDaemons/"
 codesign --force --options runtime --sign "$SIGNING_IDENTITY" --identifier local.tango.macbglive.proxy-tun "$APP/Contents/MacOS/TactoraProxyTunHelper"
 cp Resources/LaunchDaemons/local.tango.macbglive.keyboard-helper.plist "$APP/Contents/Library/LaunchDaemons/"
 codesign --force --sign "$SIGNING_IDENTITY" --identifier local.tango.macbglive.keyboard-helper "$APP/Contents/MacOS/TactoraKeyboardHelper"
@@ -88,7 +104,7 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 SIGNING_IDENTITY="$SIGNING_IDENTITY" bash scripts/build-ime.sh "$APP"
 # Default designated requirement is certificate-bound for a real signing identity.
 # Never replace it with an identifier-only requirement (which would weaken trust).
-codesign --force --sign "$SIGNING_IDENTITY" "$APP"
+codesign --force --options runtime --sign "$SIGNING_IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 if [[ "$local_update" == 1 ]]; then
     bash scripts/check-upgrade-identity.sh "$installed_app" "$APP"

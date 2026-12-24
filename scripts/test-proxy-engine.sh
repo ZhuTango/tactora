@@ -14,7 +14,7 @@ target="$(uname -m)-apple-macos13.0"
 cp "$binary" "$stage/mihomo"
 xcrun swiftc -parse-as-library -target "$target" -O Sources/ProxyRunner/main.swift -o "$stage/TactoraProxyRunner"
 xcrun swiftc -parse-as-library -target "$target" "${proxy_flags[@]}" \
-    Sources/WallpaperApp/Proxy{API,Library,Engine,System,UpdateLease,Profile,TunBinding}.swift scripts/ProxyEngineChecks.swift -o "$stage/checks"
+    Sources/WallpaperApp/Proxy{API,Library,Engine,System,Routing,TunProtocol,UpdateLease,Profile,TunBinding}.swift scripts/ProxyEngineChecks.swift -o "$stage/checks"
 # The synthetic destination binds only to loopback. Keep the preferred port
 # occupied to exercise fallback without disturbing an existing listener.
 python3 - "$stage/checks" <<'PY'

@@ -40,7 +40,7 @@ private enum ProxySystemChecks {
         precondition(retry.ready)
         retry.failed(ProxySystemError.busy)
         precondition(retry.pending && !retry.ready)
-        for error in [ProxySystemError.conflict, .authorization, .journal, .apply, .restore, .helper] {
+        for error in [ProxySystemError.conflict, .authorization, .approval, .journal, .apply, .restore, .helper] {
             retry.failed(ProxySystemError.unavailable)
             retry.failed(error)
             precondition(!retry.pending)
@@ -136,6 +136,44 @@ private enum ProxySystemChecks {
         precondition(!recovery.isEnabled && (backend.config as NSDictionary).isEqual(to: initial))
         print("PASS: rollback, failed restore retry, corrupt journal and app restart recovery")
 
+        do {
+            let daemonDir = dir.appendingPathComponent("daemon")
+            let session = ProxyRoutingSession(lease: try ProxyLease(directory: daemonDir, backend: backend))
+            func apply(_ user: uid_t, _ pid: pid_t, _ value: Int) throws {
+                try session.apply(user: user, runner: pid, port: value) { true }
+            }
+            expect(.unavailable) { try apply(0, 100, port) }
+            expect(.unavailable) { try apply(501, 1, port) }
+            expect(.unavailable) { try apply(501, 100, 80) }
+            expect(.unavailable) { try apply(501, 100, 65536) }
+            expect(.unavailable) {
+                try session.apply(user: 501, runner: 100, port: port) { false }
+            }
+            let previous = ProxySystem(directory: dir, route: { try apply(501, $1, $0) })
+            try previous.enable(port: port, runner: 100)
+            precondition(previous.isEnabled && previous.updateEndpoint == nil)
+            let count = backend.updating.count
+            let next = ProxySystem(directory: dir, route: { try apply(501, $1, $0) })
+            try next.enable(port: port, runner: 100)
+            precondition(backend.updating.count == count)
+            expect(.busy) { try apply(502, 100, 0) }
+            expect(.busy) { try apply(501, 101, 0) }
+            expect(.busy) { try apply(501, 100, port + 1) }
+            backend.applyFailures = 1
+            expect(.restore) { try next.disable() }
+            precondition(next.isEnabled)
+            try next.disable()
+            precondition(!next.isEnabled && (backend.config as NSDictionary).isEqual(to: initial))
+            var checks = 0
+            expect(.unavailable) {
+                try session.apply(user: 501, runner: 100, port: port) { checks += 1; return checks == 1 }
+            }
+            precondition(session.owner == nil && (backend.config as NSDictionary).isEqual(to: initial))
+            let lease = ProxyUpdateLease(runner: .init(pid: 100, inode: 123), guardProcess: nil, routedByDaemon: true)
+            let decoded = try JSONDecoder().decode(ProxyUpdateLease.self, from: JSONEncoder().encode(lease))
+            precondition(decoded == lease)
+            print("PASS: daemon ownership, runner loss, release retry, no repeated writes during upgrade")
+        }
         let system = ProxySystem(directory: dir, recoveryBackend: StubPreferences.init)
         expect(.authorization) { try system.enable(port: 39789) }
         try system.enable(port: port)

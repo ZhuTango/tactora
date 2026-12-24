@@ -413,10 +413,11 @@ actor ProxyEngine {
         if runner == nil && !system.isEnabled { return nil }
         guard let runner, let api, (try runtime()) == (port, controller, secret),
               (try await api.version()) == version, isReady(),
-              system.isEnabled == (system.updateEndpoint != nil) else {
+              system.isEnabled == (system.updateEndpoint != nil || system.routedRunner == runner.endpoint.pid) else {
             throw ProxyProblem("代理暂时无法交接，请检查代理状态后重试。")
         }
-        return ProxyUpdateLease(runner: runner.endpoint, guardProcess: system.updateEndpoint)
+        return ProxyUpdateLease(runner: runner.endpoint, guardProcess: system.updateEndpoint,
+                                routedByDaemon: system.routedRunner == nil ? nil : true)
     }
 
     // Neither recover the guard's journal nor rewrite the running profile.
@@ -430,7 +431,12 @@ actor ProxyEngine {
         guard runner == nil, saved.current != nil, worker.isRunning, Self.responds(on: runtime.port) else {
             throw ProxyProblem("无法接管正在运行的代理。")
         }
-        try system.resume(lease.guardProcess)
+        if lease.routedByDaemon == true {
+            guard lease.guardProcess == nil else { throw ProxySystemError.journal }
+            try system.enable(port: runtime.port, runner: worker.endpoint.pid)
+        } else {
+            try system.resume(lease.guardProcess)
+        }
         (port, controller, secret) = runtime
         library = saved
         runner = worker
@@ -478,7 +484,8 @@ actor ProxyEngine {
         if enabled {
             guard let api, isReady() else { throw ProxyProblem("代理端口尚未就绪。") }
             _ = try await api.version()
-            try system.enable(port: port)
+            guard let runner else { throw ProxySystemError.unavailable }
+            try system.enable(port: port, runner: runner.endpoint.pid)
             if !isReady() {
                 try system.disable()
                 throw ProxyProblem("代理内核已退出，系统代理已恢复。")

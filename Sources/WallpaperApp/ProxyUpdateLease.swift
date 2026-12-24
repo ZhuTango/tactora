@@ -26,6 +26,8 @@ struct ProxyUpdateLease: Codable, Sendable, Equatable {
 
     let runner: Endpoint
     let guardProcess: Endpoint?
+    // nil retains compatibility with legacy plans and upgrades with routing off.
+    var routedByDaemon: Bool? = nil
 
     func hold() throws -> [FileHandle] { try hold(in: Self.directory) }
 

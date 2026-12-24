@@ -172,12 +172,25 @@ final class ProxyModel: ObservableObject {
 
     // Retry from normal polling, leaving the controls usable while Wi-Fi connects.
     private var systemRetry = ProxyStartupRetry()
+    private var waitingForApproval = false
+
+    func installRoutingService() {
+        run { [self] in
+            try ProxyRouting.register(explicit: true)
+            if running && library.autoStart && library.autoSystem && !system {
+                try await restoreSystemProxy()
+            }
+        }
+    }
 
     private func restoreSystemProxy() async throws {
         do {
+            try ProxyRouting.register()
+            waitingForApproval = false
             try await engine.useSystem(true)
             systemRetry.connected()
         } catch {
+            waitingForApproval = error as? ProxySystemError == .approval
             systemRetry.failed(error)
             throw error
         }
@@ -212,6 +225,11 @@ final class ProxyModel: ObservableObject {
         Task { [weak self] in
             await self?.action?.value
             if !fromUpdate && lease == nil && self?.error == nil { self?.checkSubscriptions() }
+            // Do not interrupt an upgrade to obtain approval. A live legacy
+            // guard remains responsible for its own settings until released.
+            if lease?.guardProcess != nil, Bundle.main.bundleIdentifier == ProxyTunIdentity.app {
+                try? ProxyRouting.register()
+            }
         }
         updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkSubscriptions() }
@@ -403,6 +421,7 @@ final class ProxyModel: ObservableObject {
     func stop() {
         run { [self] in
             systemRetry = ProxyStartupRetry()
+            waitingForApproval = false
             tun.stop()
             try await engine.stop()
             // Explicit stop is different from releasing ownership during logout.
@@ -416,6 +435,8 @@ final class ProxyModel: ObservableObject {
         run { [self] in
             if enabled && !running { try await launchEngine() }
             systemRetry = ProxyStartupRetry()
+            waitingForApproval = false
+            if enabled { try ProxyRouting.register(explicit: true) }
             try await engine.useSystem(enabled)
             if library.autoStart { try await engine.options(start: true, system: enabled, update: library.autoUpdate) }
         }
@@ -449,7 +470,10 @@ final class ProxyModel: ObservableObject {
         run { [self] in
             let restoreSystem = system ?? (start == true ? self.system : library.autoSystem)
             try await engine.options(start: start ?? library.autoStart, system: restoreSystem, update: update ?? library.autoUpdate)
-            if start == false || !restoreSystem { systemRetry = ProxyStartupRetry() }
+            if start == false || !restoreSystem {
+                systemRetry = ProxyStartupRetry()
+                waitingForApproval = false
+            }
             if start == true { restoreTun = tun.enabled }
         }
     }
@@ -550,11 +574,12 @@ final class ProxyModel: ObservableObject {
             run { [self] in
                 try await engine.useSystem(false)
                 try Task.checkCancellation()
-                try await engine.useSystem(true)
+                try await restoreSystemProxy()
+                systemRetry = ProxyStartupRetry()
             }
             return
         }
-        if systemRetry.ready, library.autoStart, library.autoSystem, !system {
+        if systemRetry.ready || (waitingForApproval && ProxyRouting.ready), library.autoStart, library.autoSystem, !system {
             run { [self] in try await restoreSystemProxy() }
             return
         }

@@ -1,13 +1,33 @@
 import SwiftUI
+import ServiceManagement
 
 @MainActor struct ProxySettingsPage: View {
     @ObservedObject var model: ProxyModel
     @State private var clear = false
+    @State private var routingStatus = ProxyRouting.service.status
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 section(proxyText("启动与恢复", "Startup and recovery"), icon: "power") {
+                    HStack {
+                        Text(proxyText("系统代理后台服务", "System proxy service"))
+                        Spacer()
+                        if routingStatus == .enabled {
+                            Label(proxyText("已允许", "Allowed"), systemImage: "checkmark.circle")
+                        } else if routingStatus == .requiresApproval {
+                            Button(proxyText("前往系统设置允许", "Allow in System Settings")) {
+                                SMAppService.openSystemSettingsLoginItems()
+                            }
+                        } else {
+                            Button(proxyText("安装并授权", "Install and Allow")) { model.installRoutingService() }
+                        }
+                    }
+                    .onAppear { routingStatus = ProxyRouting.service.status }
+                    .onChange(of: model.busy) { busy in if !busy { routingStatus = ProxyRouting.service.status } }
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        routingStatus = ProxyRouting.service.status
+                    }
                     Toggle(proxyText("方寸启动时运行内核", "Start core with Tactora"),
                            isOn: Binding(get: { model.library.autoStart }, set: { model.options(start: $0) }))
                     HStack(spacing: 20) {
