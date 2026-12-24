@@ -1,7 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-APP="${OUTPUT_APP:-dist/方寸.app}"
+APP="${OUTPUT_APP:-.build/local.noindex/方寸.app}"
+# A versioned .app in dist becomes another launcher entry on every release.
+# Resolve aliases and ".." before creating any files or requesting a signature.
+python3 - "$APP" <<'PYTHON'
+from pathlib import Path
+import sys
+app = Path(sys.argv[1]).resolve()
+if Path("dist").resolve() in app.parents:
+    sys.exit("dist 只存放压缩包和校验文件。请改用 bash scripts/package-update.sh，或将 OUTPUT_APP 放在 .build/local.noindex/ 下。")
+PYTHON
 # Refuse accidental identity changes before compiling or touching the output.
 identity_file="$HOME/Library/Application Support/Light Tools Signing/identity.sha1"
 installed_app="$HOME/Applications/方寸.app"

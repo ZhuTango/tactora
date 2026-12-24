@@ -44,6 +44,8 @@
 
 温控接管后用 `defaults read local.tango.macbglive fans.confirmedSession` 核对新进程 PID、首次确认时间与 helperVersion。这个记录不能反映当前心跳状态。使用 `/usr/bin/log show --last 15m --predicate 'subsystem == "local.tango.macbglive" AND category BEGINSWITH "Fan"'` 排查通信超时、读写延迟和恢复原因。
 
+只保留 `~/Applications/方寸.app` 一个可启动入口。直接运行 `bash scripts/package-update.sh`，由脚本在隐藏临时目录中构建并在打包后清理。`dist/` 只保留压缩包和校验文件，避免按版本存放或解压 .app。需要留存的旧版优先保存 ZIP。用 `bash scripts/check-single-install.sh` 核对 Spotlight 和 Launch Services 均只指向正式安装路径。
+
 本机打包使用 `bash scripts/package-update.sh`（或附上已签名的候选包路径），再点方寸菜单中的「立即升级到」。本地开发包文件名含构建号，正式版 GitHub 资产仍为 `Tactora-X.Y.Z-arm64.zip`，使用 `ditto -c -k --norsrc --keepParent` 打包，根目录为 `方寸.app`。应用核对 GitHub 资产的 SHA-256 摘要，拒绝缺少摘要的包。签名证书必须与安装版一致，构建号必须递增。
 
 正式发布时，完成 arm64 构建后运行 `python3 scripts/package-notices.py`，与安装包同页上传 `Tactora-X.Y.Z-sources.tar.gz` 和对应的 `.sha256`，在发布说明标注第三方源码位置。更换内核或词库版本时，同步更新脚本中的版本校验、来源与许可说明。

@@ -247,18 +247,23 @@ xcode-select --install
 # 首次准备本地固定签名（--install 会导入钥匙串并仅信任代码签名）
 bash scripts/setup-local-signing.sh --prepare
 bash scripts/setup-local-signing.sh --install
+# 首次安装。已有方寸时请用下方的升级命令。
 bash scripts/build.sh
-open 'dist/方寸.app'
+mkdir -p "$HOME/Applications"
+if [[ ! -e "$HOME/Applications/方寸.app" ]]; then
+    mv '.build/local.noindex/方寸.app' "$HOME/Applications/方寸.app"
+    open "$HOME/Applications/方寸.app"
+fi
 ```
 
 本机已有 `~/Applications/方寸.app` 时，递增构建号后运行 `bash scripts/package-update.sh`，或传入已签名的 `.app` 路径。脚本将 ZIP 和 SHA-256 文件保存到 `dist/`，复验后将副本放到 `~/Library/Application Support/Tactora/Updates/`。在方寸菜单点击带版本号的「立即升级到」即可安装。无需上传开发包。
 
 已支持应用内升级的方寸运行时，`bash scripts/update.sh` 也会走上述打包流程。若方寸已退出或正在从不支持交接的旧版迁移，脚本沿用原位替换流程，旧版的代理可能暂时中断。可运行 `bash scripts/update.sh --check "/路径/方寸.app"` 单独检查本机覆盖签名和构建号。
 
-构建脚本使用本机 Swift 编译器和固定证书签名。首次构建从 GitHub 下载固定版本的 Mihomo arm64 和 libyaml 源码，验证 SHA-256 后缓存在 `.build/`。后续构建复用已验证缓存。也可通过 `SIGNING_IDENTITY` 指定现有签名身份；首次签名迁移需要重新授权辅助功能，后续更新须复用同一证书。详见 [发布规则](RELEASING.md)。默认输出 `dist/方寸.app`；可用 `OUTPUT_APP` 指定输出路径。
+构建脚本使用本机 Swift 编译器和固定证书签名。首次构建从 GitHub 下载固定版本的 Mihomo arm64 和 libyaml 源码，验证 SHA-256 后缓存在 `.build/`。后续构建复用已验证缓存。也可通过 `SIGNING_IDENTITY` 指定现有签名身份；首次签名迁移需要重新授权辅助功能，后续更新须复用同一证书。详见 [发布规则](RELEASING.md)。默认输出 `.build/local.noindex/方寸.app`。自定义 `OUTPUT_APP` 时请使用隐藏的临时目录。构建脚本拒绝在 `dist/` 留下可被系统搜索的应用副本。
 
 ```sh
-OUTPUT_APP='.build/release/方寸.app' bash scripts/build.sh
+OUTPUT_APP='.build/release.noindex/方寸.app' bash scripts/build.sh
 ```
 
 ## 验证
