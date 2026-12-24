@@ -135,7 +135,9 @@ struct IMEAdvancedSettings: View {
             line(imeText("中英文混输","Mixed input"),"gaixiaapi → 改下API", $options.mixed)
             line(imeText("拼写纠错","Typo correction"),"jintainxiawukaihui → 今天下午开会", $options.correction)
             line(imeText("简拼整句","Initials"),"jtxwkh → 今天下午开会", $options.abbreviation)
-            line(imeText("英文补全","English completion"),"cod → Codex", $options.completion)
+            line(imeText("英文补全","English completion"),
+                 imeText("在本机记住已确认的标识符。输入 test_ 后按 Tab 补全 test_feature。",
+                         "Learn confirmed identifiers on this Mac. Type test_ and press Tab to complete test_feature."), $options.completion)
             line(imeText("智能标点","Smart punctuation"),imeText("网址、邮箱和小数使用半角符号","Keep ASCII punctuation for URLs, email and decimals"), $options.punctuation)
             line(imeText("成对符号","Auto-pair punctuation"),imeText("中英文都自动补全括号和引号，光标停在中间。按右符号跳出。","Pair brackets and quotes in Chinese and English. Type the closing mark to skip it."), $options.autoPair)
             line(imeText("日期与时间","Date and time"),"rq  /  sj", $options.dynamicPhrases)
@@ -208,7 +210,7 @@ struct IMEAdvancedSettings: View {
             ForEach(entries) { entry in
                 HStack {
                     Text(entry.word).lineLimit(1).help(entry.word)
-                    Text(entry.spelling).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    Text(entry.spelling.hasPrefix("identifier:") ? imeText("标识符", "Identifier") : entry.spelling).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
                     Picker(imeText("排序","Order"), selection: Binding(get: { entry.action },set: { action in
                         changed(history.setRule(action,spelling:entry.spelling,word:entry.word))

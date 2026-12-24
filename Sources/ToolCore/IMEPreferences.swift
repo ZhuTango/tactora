@@ -62,17 +62,44 @@ enum IMEPreferences {
     }
 }
 
+enum IMEIdentifier {
+    private static let sensitivePrefixes = [
+        "sk_", "pk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
+        "glpat_", "xoxb_", "xoxp_", "api_key_", "apikey_", "password_", "secret_", "token_",
+        "access_token_", "refresh_token_", "private_key_", "secret_key_", "bearer_"
+    ]
+
+    static func key(_ word: String) -> String? {
+        guard (4...64).contains(word.utf8.count), word.first?.isLetter == true, word.last != "_",
+              word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
+              word.lazy.filter(\.isLetter).prefix(3).count == 3,
+              word.contains("_") || (word.contains(where: \.isLowercase) && word.dropFirst().contains(where: \.isUppercase))
+        else { return nil }
+        let folded = word.lowercased()
+        guard !sensitivePrefixes.contains(where: folded.hasPrefix) else { return nil }
+        // Avoid remembering opaque token-like runs even outside secure fields.
+        for part in word.split(separator: "_") where part.count >= 16 && Set(part).count >= 6 {
+            if part.allSatisfy(\.isHexDigit) || part.filter(\.isNumber).count >= 4 ||
+                (part.contains(where: \.isLowercase) && part.filter(\.isUppercase).count >= 6) { return nil }
+        }
+        return "identifier:" + folded
+    }
+}
+
 enum IMEPhraseError: Error, Equatable {
     case invalidLine(Int), tooMany
 }
 
 extension IMEPreferences {
     static let phrases = dataDirectory.appendingPathComponent("custom_phrase.txt")
+    // Rime should ignore literal completions, which have no pinyin shortcut.
+    private static let identifierRow = "# identifier\t"
 
     static func phraseList() throws -> String {
         guard FileManager.default.fileExists(atPath: phrases.path) else { return "" }
         let table = try String(contentsOf: phrases, encoding: .utf8)
         return table.split(whereSeparator: \.isNewline).compactMap { row -> String? in
+            if row.hasPrefix(identifierRow) { return String(row.dropFirst(identifierRow.count)) }
             guard row.first != "#" else { return nil }
             let fields = row.split(separator: "\t")
             return fields.count >= 2 ? "\(fields[1])=\(fields[0])" : nil
@@ -85,6 +112,12 @@ extension IMEPreferences {
         for (index, line) in text.components(separatedBy: "\n").enumerated() {
             let line = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
+            if IMEIdentifier.key(line) != nil {
+                guard entries.insert(line).inserted else { continue }
+                guard entries.count <= 1000 else { throw IMEPhraseError.tooMany }
+                rows.append(identifierRow + line)
+                continue
+            }
             let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 2, (1...32).contains(parts[0].utf8.count),

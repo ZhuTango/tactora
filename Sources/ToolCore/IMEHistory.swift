@@ -100,6 +100,52 @@ final class ChoiceHistory {
 }
 
 extension ChoiceHistory {
+    // Keep one entry per full spelling; never persist the keys typed on the way.
+    func recordIdentifier(_ word: String) {
+        guard let key = IMEIdentifier.key(word) else { return }
+        record(word, spelling: key, nativeIndex: 0, corrected: false)
+    }
+
+    func identifierCompletions(_ prefix: String, custom: [String], limit: Int) -> [String] {
+        guard limit > 0, (1..<64).contains(prefix.utf8.count),
+              prefix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return [] }
+        let folded = prefix.lowercased()
+        let start = "identifier:" + folded
+        // Binary index bounds: "{" follows "z", and "_" must match literally.
+        // The open lower bound excludes the original spelling.
+        let bounds = [start, start + "{"]
+        var actions = [String: String]()
+        _ = statement("SELECT word,action FROM rules WHERE spelling > ? AND spelling < ?", bounds) {
+            actions[String(cString: sqlite3_column_text($0, 0))] = String(cString: sqlite3_column_text($0, 1))
+        }
+        var result = [String]()
+        var seen = Set<String>()
+        func add(_ word: String, action: String? = nil) {
+            guard result.count < limit, actions[word] == action, let key = IMEIdentifier.key(word),
+                  key != start, key.hasPrefix(start), seen.insert(key).inserted else { return }
+            result.append(word)
+        }
+        let ruled = actions.keys.sorted()
+        for word in ruled { add(word, action: "pin") }
+        for word in custom where word.utf8.count > prefix.utf8.count && word.lowercased().hasPrefix(folded) {
+            add(word)
+        }
+        if result.count < limit {
+            // Group before limiting so case variants do not crowd out other words.
+            // SQLite returns the word from the row contributing MAX(score).
+            _ = statement("""
+                SELECT word, MAX(score) FROM choices WHERE spelling > ? AND spelling < ?
+                GROUP BY spelling ORDER BY MAX(score) DESC, length(word), word LIMIT ?
+                """, bounds + [String(limit + actions.count)]) {
+                add(String(cString: sqlite3_column_text($0, 0)))
+            }
+        }
+        for word in ruled { add(word, action: "lower") }
+        return result
+    }
+}
+
+extension ChoiceHistory {
     private func clearUndo() -> Bool {
         statement("DELETE FROM lastChoice", []) && statement("DELETE FROM beforeChoice", [])
     }
@@ -274,7 +320,8 @@ extension ChoiceHistory {
         let archive = try JSONDecoder().decode(Backup.self, from: data)
         let pattern = try NSRegularExpression(pattern: #"^(symbols:)?(pinyin|flypy):[a-z]{1,32}$"#)
         guard archive.version == 1, archive.entries.allSatisfy({ e in
-            pattern.firstMatch(in: e.spelling, range: NSRange(location: 0, length: e.spelling.utf16.count)) != nil &&
+            (pattern.firstMatch(in: e.spelling, range: NSRange(location: 0, length: e.spelling.utf16.count)) != nil ||
+                IMEIdentifier.key(e.word) == e.spelling) &&
             (1...128).contains(e.word.count) && e.word.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil &&
             ["", "pin", "lower", "hide"].contains(e.action) && (e.position == nil) == (e.score == nil) &&
             (0...1000000).contains(e.position ?? 0) && (0...1000).contains(e.score ?? 0)

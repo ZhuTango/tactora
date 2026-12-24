@@ -31,7 +31,9 @@ final class RimeSession {
     private var editCaret: Int?
     // Keep Rime's spelling, page and highlight intact under the literal
     // preedit. Removing the last non-pinyin character can resume them without replay.
-    private var identifier: String?
+    private var identifier: String? { didSet { refreshIdentifiers() } }
+    private var identifierWords = [String]()
+    private var identifierIndex = 0
     var isIdentifier: Bool { identifier != nil }
 
     // Project native and added text onto one lazy list. Retaining the native
@@ -50,10 +52,33 @@ final class RimeSession {
     private var symbols = SymbolSuggestions()
     private var addedCommit: String?
     private var selection: (spelling: String, word: String, native: Int, corrected: Bool)?
-    private lazy var customCodes: Set<String> = {
-        let list = (try? IMEPreferences.phraseList()) ?? ""
-        return Set(list.split(separator: "\n").map { String($0.prefix { $0 != "=" }) })
-    }()
+    private var customCodes: Set<String>?
+    private var customIdentifiers = [String]()
+
+    private func loadPhrasesIfNeeded() {
+        guard !privateMode, customCodes == nil else { return }
+        customCodes = []
+        guard let list = try? IMEPreferences.phraseList() else { return }
+        for row in list.split(separator: "\n") {
+            let fields = row.split(separator: "=", maxSplits: 1)
+            if fields.count == 2 { customCodes?.insert(String(fields[0])) }
+            if let word = fields.last, IMEIdentifier.key(String(word)) != nil {
+                customIdentifiers.append(String(word))
+            }
+        }
+    }
+
+    // Rebuild on edits, not when drawing or moving through the candidates.
+    // The original spelling always stays first and is the only blur result.
+    private func refreshIdentifiers() {
+        identifierIndex = 0
+        guard let identifier else { identifierWords = []; return }
+        identifierWords = [identifier]
+        guard options.completion, !privateMode, !IsSecureEventInputEnabled() else { return }
+        loadPhrasesIfNeeded()
+        identifierWords += ChoiceHistory.shared.identifierCompletions(identifier, custom: customIdentifiers,
+                                                                      limit: pageSize - 1)
+    }
 
     private var raw: String {
         guard id != 0, let input = api.get_input(id) else { return "" }
@@ -61,9 +86,10 @@ final class RimeSession {
     }
 
     private func spelling(_ input: String) -> String? {
+        loadPhrasesIfNeeded()
         guard !partial, (1...32).contains(input.utf8.count),
               input.utf8.allSatisfy({ (97...122).contains($0) }),
-              privateMode || !customCodes.contains(input) else { return nil }
+              privateMode || customCodes?.contains(input) != true else { return nil }
         return (schema.contains("_flypy") ? "flypy:" : "pinyin:") + input
     }
 
@@ -209,7 +235,8 @@ final class RimeSession {
     }
 
     func refreshCandidates() {
-        guard !isIdentifier, !raw.isEmpty, !partial else { return }
+        if isIdentifier { refreshIdentifiers(); return }
+        guard !raw.isEmpty, !partial else { return }
         _ = api.highlight_candidate(id, 0)
         rank(raw)
     }
@@ -217,7 +244,9 @@ final class RimeSession {
     func ruleKey(_ index: Int) -> String? {
         guard !privateMode, !IsSecureEventInputEnabled() else { return nil }
         let state = snapshot
-        guard state.candidates.indices.contains(index), !transient.contains(state.candidates[index]),
+        guard state.candidates.indices.contains(index) else { return nil }
+        if isIdentifier { return IMEIdentifier.key(state.candidates[index]) }
+        guard !transient.contains(state.candidates[index]),
               let key = spelling(state.raw) else { return nil }
         return (symbols.slots.contains(state.page * pageSize + index) ? "symbols:" : "") + key
     }
@@ -291,7 +320,10 @@ final class RimeSession {
         let changed = self.options != options
         self.options = options
         requestedPrivate = privateMode
-        if !updatePrivacy(), changed { refreshCandidates() }
+        customCodes = nil
+        customIdentifiers.removeAll()
+        let privacyChanged = updatePrivacy()
+        if !privacyChanged && (changed || isIdentifier) { refreshCandidates() }
     }
 
     // Personal dictionaries are disabled in the schema itself, not just by
@@ -394,7 +426,16 @@ final class RimeSession {
         guard id != 0, error == nil, let value = Int32(exactly: key) else { return false }
         // Rime can commit the conversion while declining a capital, or
         // turn "_" into a dash. Keep the original spelling editable instead.
-        if key == 0x5f || (65...90).contains(key) || isIdentifier { return edit(key) }
+        if isIdentifier {
+            switch key {
+            case 0x20: return select(identifierIndex)
+            case 0xff52, 0xff54:
+                highlight(identifierIndex + (key == 0xff52 ? -1 : 1))
+                return true
+            default: return edit(key)
+            }
+        }
+        if key == 0x5f || (65...90).contains(key) { return edit(key) }
         if editCaret != nil && edit(key) { return true }
         if key == 0xff55 || key == 0xff56 {
             let state = snapshot
@@ -439,10 +480,24 @@ final class RimeSession {
 
     func select(_ indexOnPage: Int) -> Bool {
         if updatePrivacy() { return false }
+        if isIdentifier {
+            guard identifierWords.indices.contains(indexOnPage) else { return false }
+            let word = identifierWords[indexOnPage]
+            clear()
+            addedCommit = word
+            if options.completion && !privateMode && !IsSecureEventInputEnabled() {
+                ChoiceHistory.shared.recordIdentifier(word)
+            }
+            return true
+        }
         return choose(snapshot, index: indexOnPage, space: false)
     }
 
     func highlight(_ indexOnPage: Int) {
+        if isIdentifier {
+            if identifierWords.indices.contains(indexOnPage) { identifierIndex = indexOnPage }
+            return
+        }
         let state = snapshot
         guard state.candidates.indices.contains(indexOnPage) else { return }
         _ = move(to: state.page * pageSize + indexOnPage)
@@ -485,8 +540,8 @@ final class RimeSession {
 
     var snapshot: RimeSnapshot {
         if let identifier {
-            return RimeSnapshot(raw: identifier, preedit: identifier, candidates: [identifier],
-                                commitPreview: identifier, caret: editCaret)
+            return RimeSnapshot(raw: identifier, preedit: identifier, candidates: identifierWords,
+                                highlighted: identifierIndex, commitPreview: identifier, caret: editCaret)
         }
         var context = RimeContext()
         guard id != 0, error == nil, TRContext(id, &context) != 0 else { return RimeSnapshot() }

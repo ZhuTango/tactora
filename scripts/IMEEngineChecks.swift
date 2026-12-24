@@ -9,7 +9,7 @@ import Darwin
         let env = ProcessInfo.processInfo.environment
         precondition(env["TACTORA_IME_ROOT"]?.isEmpty == false)
         precondition(IMEPreferences.mode == .light && !IMEPreferences.flypy)
-        let custom = "fczt=方寸自定义短语\nfczt=第二条\nxm=Example Project\nwanan=自定义晚安"
+        let custom = "fczt=方寸自定义短语\nfczt=第二条\nxm=Example Project\ntest_feature\nwanan=自定义晚安"
         try IMEPreferences.savePhrases(custom)
         let loaded = try IMEPreferences.phraseList()
         precondition(loaded == custom)

@@ -453,8 +453,8 @@ private struct IMEPhraseEditor: View {
                 .frame(height: 220)
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.secondary.opacity(0.35)))
             if let issue { Text(issue).foregroundStyle(.orange) }
-            Text(imeText("仅在本机保存。重新点入目标输入框，输入完整编码即可匹配。",
-                         "Saved on this Mac. Refocus the target text field and type the exact code to match."))
+            Text(imeText("也可单独写一行 test_feature，输入 test_ 后按 Tab 补全。仅在本机保存，请勿添加密码。",
+                         "You can also add test_feature on its own line. Type test_ and press Tab to complete it. Stored locally. Do not add passwords."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()

@@ -275,7 +275,7 @@ struct IMESettingsChecks {
         settle()
         precondition(window.attachedSheet == nil)
         print("PASS: opened enhancement settings, navigated all sections and closed")
-        let entries = "fc=方寸\nfc=方寸输入法"
+        let entries = "fc=方寸\nfc=方寸输入法\ntest_feature"
         try IMEPreferences.savePhrases(entries)
         click(476, 28)
         settle()

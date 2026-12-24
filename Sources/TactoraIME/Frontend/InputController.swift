@@ -429,7 +429,7 @@ final class IMEComposition: NSObject {
         guard active, marked, let engine, let input = client() else { return }
         cancelRequest()
         let items = engine.snapshot.candidates
-        if (engine.isIdentifier || items.isEmpty) && index == 0 {
+        if items.isEmpty && index == 0 {
             finish()
         } else {
             var state = engine.snapshot
@@ -480,11 +480,21 @@ final class IMEComposition: NSObject {
             if self.extra.visible { self.acceptExtra(index) } else { self.select(index) }
         }
         panel.onAction = nil
-        if !extra.visible && !privateMode && engine?.isIdentifier != true {
+        if !extra.visible && !privateMode && (engine?.isIdentifier != true || options.completion) {
             panel.onAction = { [weak self] index, action in self?.manage(index, action) }
         }
-        panel.display(snapshot, mode: mode, feedback: feedback, caret: caret, clientLevel: Int(input.windowLevel()),
-                      appearance: appearance)
+        var style = appearance
+        var message = feedback
+        if engine?.isIdentifier == true {
+            // Digits remain literal even when multiple completions are shown.
+            style.showNumbers = false
+            if message == nil && snapshot.candidates.count > 1 && !style.minimal {
+                message = .hint(Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true
+                    ? "Tab to complete    ↑↓ to select" : "Tab 补全    ↑↓ 选择")
+            }
+        }
+        panel.display(snapshot, mode: mode, feedback: message, caret: caret, clientLevel: Int(input.windowLevel()),
+                      appearance: style)
     }
 
     private func cancelRequest() {
@@ -549,7 +559,8 @@ private extension IMEComposition {
         case "phrase":
             do {
                 let old = try IMEPreferences.phraseList()
-                try IMEPreferences.savePhrases(state.raw + "=" + word + "\n" + old)
+                let line = engine.isIdentifier ? word : state.raw + "=" + word
+                try IMEPreferences.savePhrases(line + "\n" + old)
                 feedback = .hint("已存入自定义短语")
             } catch { feedback = .error("无法添加，请检查拼音编码与短语数量") }
         case "pin", "lower", "hide":
@@ -735,6 +746,12 @@ private extension IMEComposition {
             return true
         }
         if engine.isIdentifier {
+            if mods.isEmpty && code == kVK_Tab {
+                let state = engine.snapshot
+                guard state.candidates.count > 1 else { return nil }
+                select(max(1, state.highlighted))
+                return true
+            }
             if mods.isEmpty && (code == kVK_LeftArrow || code == kVK_RightArrow) {
                 _ = engine.moveCaret(code == kVK_LeftArrow ? -1 : 1)
                 render(input)

@@ -35,9 +35,11 @@ enum IMEKey: Equatable {
             switch code {
             case kVK_Escape: return .escape
             case kVK_Delete: return .send(0xff08)
-            case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter: return .select(0)
-            case kVK_UpArrow, kVK_DownArrow, kVK_LeftArrow, kVK_RightArrow,
-                 kVK_PageUp, kVK_PageDown: return .wait
+            case kVK_Space: return .send(0x20)
+            case kVK_Return, kVK_ANSI_KeypadEnter: return .select(0)
+            case kVK_UpArrow: return .send(0xff52)
+            case kVK_DownArrow: return .send(0xff54)
+            case kVK_LeftArrow, kVK_RightArrow, kVK_PageUp, kVK_PageDown: return .wait
             default: break
             }
             if let c = text.first, text.count == 1, let ascii = c.asciiValue, c.isLetter || c.isNumber {
