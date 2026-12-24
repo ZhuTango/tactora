@@ -343,7 +343,8 @@ private final class TestInput: NSObject, IMKTextInput {
         check("，")
         nextRow()
         check("》")
-        for (symbol, code, shifted) in [("-", kVK_ANSI_Minus, false), ("=", kVK_ANSI_Equal, false),
+        for (symbol, code, shifted) in [("-", kVK_ANSI_Minus, false), ("_", kVK_ANSI_Minus, true),
+                                       ("=", kVK_ANSI_Equal, false),
                                        ("+", kVK_ANSI_Equal, true), ("-", kVK_ANSI_KeypadMinus, false),
                                        ("+", kVK_ANSI_KeypadPlus, false)] {
             let flags: NSEvent.ModifierFlags = shifted ? .shift : []
@@ -356,7 +357,7 @@ private final class TestInput: NSObject, IMKTextInput {
             check(word)
             precondition(visiblePanel() == nil)
         }
-        print("PASS: minus, equals and plus pass to the client after confirming the current page's candidate")
+        print("PASS: minus, underscore, equals and plus pass to the client after confirming the current page's candidate")
         layout.anglePaging = false
         layout.commaPaging = false
         for character in "<>,.".utf8 {

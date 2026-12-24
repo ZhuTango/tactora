@@ -28,9 +28,9 @@ enum IMEKey: Equatable {
         if !modifiers.isDisjoint(with: [.command, .control, .option]) || flags.contains(.capsLock) {
             return composing ? .finishAndPass : .pass
         }
-        // Rime can clear the preedit before declining an unmapped symbol.
-        // Confirm the highlighted candidate first, then let the app type it.
-        if text == "-" || text == "=" || text == "+" {
+        // Commit the highlighted candidate before passing these literal keys
+        // to the app. Rime maps "_" to an em dash and can drop unmapped keys.
+        if text == "-" || text == "_" || text == "=" || text == "+" {
             return composing ? .finishAndPass : .pass
         }
         if composing {

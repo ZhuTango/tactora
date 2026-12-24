@@ -102,6 +102,37 @@ private final class PairEditor: NSObject, IMKTextInput {
             key(nil, kVK_Shift, [], consumed: false)
         }
         func type(_ spelling: String) { for c in spelling { key(String(c)) } }
+        func underscore() {
+            key(nil, kVK_Shift, .shift, consumed: false)
+            key("_", kVK_ANSI_Minus, .shift, consumed: false)
+            editor.insertText("_") // The client handles the unconsumed key.
+            key(nil, kVK_Shift, [], consumed: false)
+            precondition(!IMEComposition.directEnglish)
+        }
+        func checkUnderscore(selectFirst: Bool) {
+            editor.load()
+            type("nihao")
+            if selectFirst { key(" ", kVK_Space) }
+            underscore()
+            editor.expect("你好_")
+            type("shijie")
+            precondition(editor.markedRange().location == 3)
+            key(" ", kVK_Space)
+            editor.expect("你好_世界")
+        }
+        checkUnderscore(selectFirst: false)
+        checkUnderscore(selectFirst: true)
+        editor.load()
+        type("foo")
+        key("\r", kVK_Return)
+        underscore()
+        for c in "bar" {
+            key(String(c), consumed: false)
+            editor.insertText(String(c))
+        }
+        key(" ", kVK_Space, consumed: false)
+        editor.expect("foo_bar")
+        print("PASS: underscore confirms active pinyin or follows a selection and keeps Chinese composition")
 
         let keyboardPairs = [
             ("[", "]", "【", "】", kVK_ANSI_LeftBracket, kVK_ANSI_RightBracket, false),
@@ -184,6 +215,7 @@ private final class PairEditor: NSObject, IMKTextInput {
             englishKey(right, rightCode, shifted: shifted)
             editor.expect(left + "n" + right)
         }
+        englishKey("_", kVK_ANSI_Minus, shifted: true, consumed: false)
         for prefix in ["don", "I", "James", "2026"] {
             editor.load(prefix)
             key("'", kVK_ANSI_Quote, consumed: false)
@@ -206,15 +238,17 @@ private final class PairEditor: NSObject, IMKTextInput {
         editor.expect("")
         type("https")
         key(":", kVK_ANSI_Semicolon, .shift, consumed: false)
-        for c in "//host/[a]" { key(String(c), consumed: false) }
+        for c in "//host/a_b/[a]" { key(String(c), consumed: false) }
         key(" ", kVK_Space, consumed: false)
         editor.expect("https")
         session.closeSession()
         var options = IMEOptions.load()
         precondition(options.autoPair)
         options.autoPair = false
+        options.punctuation = false
         try options.save()
         session.activate()
+        checkUnderscore(selectFirst: false)
         editor.load()
         key("[", kVK_ANSI_LeftBracket)
         editor.expect("【")
