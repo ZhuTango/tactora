@@ -403,35 +403,57 @@ struct CountdownDatePicker: View {
 
     private func yearName(_ year: Int) -> String { String(year) + tr("年", "") }
 
+    @Environment(\.colorScheme) private var scheme
+    private var highlight: Color {
+        scheme == .dark ? Color(red: 0.68, green: 0.82, blue: 1) : Color(red: 0.14, green: 0.31, blue: 0.65)
+    }
+    private var ink: Color { scheme == .dark ? Color(red: 0.06, green: 0.12, blue: 0.24) : .white }
+    private var weekend: Color {
+        scheme == .dark ? Color(red: 1, green: 0.73, blue: 0.61) : Color(red: 0.66, green: 0.23, blue: 0.12)
+    }
+
     var body: some View {
         let model = CountdownMonth(cursor, lunar: lunar)
-        let base = 1900 + max(0, model.year - 1900) / 20 * 20
+        let base = min(2081, 1900 + max(0, model.year - 1900) / 20 * 20)
         VStack(spacing: 10) {
-            HStack {
+            HStack(spacing: 7) {
                 Button(action: cancel) {
-                    Label(tr("返回", "Back"), systemImage: "chevron.left")
+                    Image(systemName: "chevron.left").font(.body.bold())
+                        .frame(width: 30, height: 30).background(.primary.opacity(0.07), in: Circle())
                 }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
-                Spacer()
-                Picker(tr("历法", "Calendar"), selection: $lunar) {
-                    Text(tr("公历", "Gregorian")).tag(false)
-                    Text(tr("农历", "Lunar")).tag(true)
-                }.labelsHidden().pickerStyle(.segmented)
-                .onChange(of: lunar) { _ in page = .days }
-                Spacer()
-                Button(tr("今天", "Today")) { choose(today, lunar) }
-            }.frame(height: 30)
-            Divider()
-            HStack(spacing: 10) {
+                    .accessibilityLabel(tr("返回", "Back")).help(tr("返回编辑", "Back to editor"))
                 if page == .years {
-                    Text(String(base) + " – " + String(min(base + 19, 2100))).font(.title3.bold())
+                    Text(String(base) + " – " + String(base + 19)).font(.title3.bold())
                 } else {
                     jump(yearName(model.year), to: .years)
                     jump(monthName(cursor), to: .months)
                 }
-                Spacer()
-                arrow(-1, model: model, base: base)
-                arrow(1, model: model, base: base)
-            }.frame(height: 30)
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    arrow(-1, model: model, base: base)
+                    Button(tr("今天", "Today")) {
+                        cursor = today
+                        page = .days
+                        gridFocused = true
+                    }.buttonStyle(.plain).font(.body.weight(.medium)).padding(.horizontal, 5)
+                    arrow(1, model: model, base: base)
+                }.background(.primary.opacity(0.065), in: Capsule())
+                HStack(spacing: 0) {
+                    ForEach([false, true], id: \.self) { isLunar in
+                        Button {
+                            lunar = isLunar
+                            page = .days
+                            gridFocused = true
+                        } label: {
+                            Text(isLunar ? tr("农历", "Lunar") : tr("公历", "Solar"))
+                                .font(.body.weight(.medium)).padding(.horizontal, 12).frame(height: 27)
+                                .foregroundStyle(lunar == isLunar ? ink : .primary)
+                                .background(lunar == isLunar ? highlight : .clear, in: Capsule())
+                                .contentShape(Capsule())
+                        }.buttonStyle(.plain).accessibilityAddTraits(lunar == isLunar ? .isSelected : [])
+                    }
+                }.padding(3).background(.primary.opacity(0.075), in: Capsule())
+            }.frame(height: 36)
             Group {
                 switch page {
                 case .days: days(model)
@@ -451,19 +473,34 @@ struct CountdownDatePicker: View {
                     }
                 }
             }.frame(maxHeight: .infinity, alignment: .top)
-            Divider()
-            HStack {
-                Text(page == .days ? tr("日期", "Date") : tr("已选", "Selected")).foregroundStyle(.secondary)
-                Text(label(page == .days ? cursor : original)).fontWeight(.medium)
-                Spacer()
-                if page != .days {
-                    Button(tr("返回月历", "Show days")) { page = .days }
-                } else {
-                    Button(tr("选中此日", "Select date")) { choose(cursor, lunar) }.keyboardShortcut(.defaultAction)
-                }
-            }.frame(height: 26)
+            footer(page == .days ? (hover ?? cursor) : original)
         }.frame(maxWidth: 580, maxHeight: 424)
         .environment(\.locale, countdownLocale)
+        .onChange(of: cursor) { _ in hover = nil }
+        .onChange(of: page) { _ in hover = nil }
+    }
+
+    private func footer(_ date: Date) -> some View {
+        let distance = Countdown.days(to: date, from: today)
+        let amount = abs(distance)
+        let relative = distance == 0 ? tr("今天", "Today") : distance == 1 ? tr("明天", "Tomorrow") : distance == -1 ? tr("昨天", "Yesterday") :
+            (distance > 0 ? tr("还有 \(amount) 天", "In \(amount) days") : tr("已过 \(amount) 天", "\(amount) days ago"))
+        return HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(date.formatted(.dateTime.year().month(.wide).day().weekday(.wide).locale(countdownLocale)))
+                    .font(.body.bold())
+                Text(tr("农历 ", "Lunar ") + LunarDate(date).fullLabel).font(.callout)
+            }
+            Spacer()
+            if page == .days {
+                Text(relative).font(.system(size: 16, weight: .semibold, design: .rounded)).monospacedDigit()
+            } else {
+                Button(tr("返回月历", "Show days")) { cursor = original; page = .days }
+                    .buttonStyle(.plain)
+            }
+        }.foregroundStyle(.white).padding(.horizontal, 16).frame(height: 60)
+        .background(CountdownLandscape(anniversary: false))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
     private func label(_ date: Date) -> String {
@@ -488,15 +525,18 @@ struct CountdownDatePicker: View {
             valid = (1900...2100).contains(Countdown.solar.component(.year, from: cal.dateInterval(of: .year, for: next)!.start))
             title = step < 0 ? tr("上个月", "Previous month") : tr("下个月", "Next month")
         } else {
-            let year = page == .years ? base + step * 20 : model.year + step
+            let pageYear = base == 2081 && step < 0 ? 2080 : base + step * 20
+            let year = page == .years ? pageYear : model.year + step
             valid = (1900...2100).contains(year)
             next = valid ? model.months(year)[0] : cursor
-            title = page == .years ? (step < 0 ? tr("前20年", "Previous 20 years") : tr("后20年", "Next 20 years"))
+            title = page == .years ? (step < 0 ? tr("上一页", "Previous page") : tr("下一页", "Next page"))
                 : (step < 0 ? tr("上一年", "Previous year") : tr("下一年", "Next year"))
         }
-        return Button { cursor = cal.dateInterval(of: .month, for: next)!.start } label: {
-            Image(systemName: step < 0 ? "chevron.left" : "chevron.right").frame(width: 25, height: 21)
-        }.disabled(!valid).accessibilityLabel(title).help(title)
+        return Button {
+            cursor = page == .days ? cal.date(byAdding: .month, value: step, to: cursor)! : next
+        } label: {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right").font(.body.weight(.medium)).frame(width: 31, height: 32).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!valid).accessibilityLabel(title).help(title)
     }
 
     private func choices<T: Hashable, Cell: View>(_ values: [T], columns: Int, @ViewBuilder cell: @escaping (T) -> Cell) -> some View {
@@ -508,22 +548,28 @@ struct CountdownDatePicker: View {
     private func jumpCell(_ text: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(text).font(.body.weight(.medium)).frame(maxWidth: .infinity).frame(height: 50)
-                .foregroundStyle(selected ? Color.white : .primary)
-                .background(selected ? Color.accentColor : .primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(selected ? ink : .primary)
+                .background(selected ? highlight : .primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain)
     }
 
     private func days(_ model: CountdownMonth) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 3) {
-            ForEach(tr("一 二 三 四 五 六 日", "Mon Tue Wed Thu Fri Sat Sun").split(separator: " "), id: \.self) {
-                Text(String($0)).font(.caption.weight(.medium)).foregroundStyle(.secondary).frame(height: 17)
+        let weekdays = tr("一 二 三 四 五 六 日", "Mon Tue Wed Thu Fri Sat Sun").split(separator: " ")
+        let rows = (model.days.lastIndex(where: model.contains) ?? 41) / 7 + 1
+        let height = floor(282 / CGFloat(rows)) - 4
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
+            ForEach(0..<7, id: \.self) { index in
+                Text(String(weekdays[index])).font(.callout.weight(.semibold))
+                    .foregroundStyle(index >= 5 ? weekend : .secondary)
+                    .frame(maxWidth: .infinity).frame(height: 22)
             }
-            ForEach(model.days, id: \.self) { day in
-                if model.contains(day) {
-                    dayCell(day)
-                } else { Color.clear.frame(height: 39) }
+            ForEach(model.days.prefix(rows * 7), id: \.self) { day in
+                let inside = model.contains(day)
+                let valid = inside || (1900...2100).contains(Countdown.solar.component(.year, from: cal.dateInterval(of: .year, for: day)!.start))
+                dayCell(day, inside: inside, height: height).disabled(!valid)
             }
-        }.focusable().focused($gridFocused).onAppear { gridFocused = true }
+        }
+        .onAppear { gridFocused = true }
         .onMoveCommand { direction in
             let step: Int
             switch direction {
@@ -538,26 +584,42 @@ struct CountdownDatePicker: View {
         }
     }
 
-    private func dayCell(_ date: Date) -> some View {
+    private func dayCell(_ date: Date, inside: Bool, height: CGFloat) -> some View {
         let selected = cal.isDate(cursor, inSameDayAs: date)
         let isToday = cal.isDate(today, inSameDayAs: date)
+        let isWeekend = [1, 7].contains(cal.component(.weekday, from: date))
         let solar = String(Countdown.solar.component(.day, from: date))
         let other = LunarDate(date)
         let secondary = lunar ? date.formatted(.dateTime.month(.defaultDigits).day().locale(countdownLocale)) : other.shortLabel
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        return Button { choose(date, lunar) } label: {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let fill = selected ? highlight : hover == date ? highlight.opacity(0.2) :
+            (inside ? Color.primary.opacity(isWeekend ? 0.07 : 0.035) : Color.clear)
+        let cell = Button { choose(date, lunar) } label: {
             VStack(spacing: 1) {
-                Text(lunar ? other.dayName : solar).font(.system(size: 14, weight: .semibold, design: .rounded))
-                Text(secondary).font(.system(size: 10)).foregroundStyle(selected ? Color.white : .secondary)
-            }.frame(maxWidth: .infinity).frame(height: 39)
-            .foregroundStyle(selected ? Color.white : .primary)
-            .background(selected ? Color.accentColor : hover == date ? Color.accentColor.opacity(0.18) : .clear, in: shape)
-            .overlay(shape.strokeBorder(isToday && !selected ? Color.accentColor : .clear, lineWidth: 1.5))
+                Text(lunar ? other.dayName : solar).font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .foregroundStyle(selected ? ink : inside && isWeekend ? weekend : .primary)
+                Text(secondary).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(selected ? ink : .primary.opacity(0.72))
+            }.frame(maxWidth: .infinity).frame(height: height)
+            .opacity(inside || hover == date ? 1 : 0.56)
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(isToday && !selected ? highlight : .clear, lineWidth: 1.5))
+            .overlay(alignment: .topTrailing) {
+                if isToday { Circle().fill(selected ? ink : highlight).frame(width: 5, height: 5).padding(6) }
+            }
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
-        .onHover { inside in hover = inside ? date : nil }
+        .onHover { inside in
+            if inside { hover = date } else if hover == date { hover = nil }
+        }
         .accessibilityLabel((isToday ? tr("今天 ", "Today ") : "") + label(date))
         .accessibilityAddTraits(selected ? .isSelected : [])
+        return Group {
+            if selected {
+                cell.focusable().focused($gridFocused).keyboardShortcut(.defaultAction)
+                    .onAppear { gridFocused = true }
+            } else { cell }
+        }
     }
 }
 

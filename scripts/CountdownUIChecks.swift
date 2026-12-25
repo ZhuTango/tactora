@@ -34,6 +34,8 @@ import SwiftUI
         }
         let leap = cal.date(from: DateComponents(year: 2025, month: 7, day: 25))!
         for (name, view) in [
+            ("countdown-today", picker(tool.today, false)),
+            ("countdown-daylight", picker(month, false)),
             ("countdown-solar", picker(cal.date(from: DateComponents(year: 2027, month: 5, day: 21))!, false)),
             ("countdown-lunar", picker(leap, true)),
             ("countdown-years", picker(month, false, .years)),
@@ -46,7 +48,7 @@ import SwiftUI
         ] {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: name == "countdown-settings" ? 788 : 544, height: name == "countdown-settings" ? 590 : 464), styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = view
-            window.appearance = NSAppearance(named: ["countdown-light", "countdown-months"].contains(name) ? .aqua : .darkAqua)
+            window.appearance = NSAppearance(named: ["countdown-light", "countdown-months", "countdown-daylight"].contains(name) ? .aqua : .darkAqua)
             view.layoutSubtreeIfNeeded()
             let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
             view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -63,6 +65,22 @@ import SwiftUI
                     }
                 }
             }
+            let keyboardWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 544, height: 464), styleMask: [.titled], backing: .buffered, defer: false)
+            var choice: Date?
+            keyboardWindow.contentView = NSHostingView(rootView: CountdownDatePicker(date: month, lunar: false, today: tool.today, cancel: {}, choose: { date, _ in choice = date }).padding(20))
+            keyboardWindow.center()
+            keyboardWindow.makeKeyAndOrderFront(nil)
+            pumpEvents()
+            func send(_ key: UInt16, _ text: String) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: key == 36 ? [] : [.function, .numericPad], timestamp: 0, windowNumber: keyboardWindow.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: key)!
+                if !keyboardWindow.performKeyEquivalent(with: event) { keyboardWindow.sendEvent(event) }
+                pumpEvents()
+            }
+            send(124, "\u{F703}")
+            send(36, "\r")
+            keyboardWindow.orderOut(nil)
+            precondition(choice == cal.date(byAdding: .day, value: 1, to: month), "Arrow and Return selected \(String(describing: choice))")
+            print("PASS: keyboard navigation selects the next day")
             let strip = StatusStrip(segments: [tool.button])
             defer { strip.remove() }
             pumpEvents()
