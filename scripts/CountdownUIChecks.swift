@@ -49,6 +49,20 @@ import SwiftUI
         precondition(tool.button.attributedTitle.string.hasPrefix("春节 "))
         let restored = CountdownTool(defaults: defaults)
         precondition(restored.list.pinned?.name == "春节")
+        let pin = tool.list.pinnedID
+        tool.change { $0.rotationIDs = Set($0.items.map(\.id)); $0.rotationSeconds = 5 }
+        let width = tool.button.segmentWidth
+        let first = tool.button.attributedTitle.string
+        tool.rotate()
+        precondition(tool.button.attributedTitle.string != first && width == tool.button.segmentWidth)
+        precondition(CountdownTool(defaults: defaults).list.rotating)
+        tool.change { $0.rotationSeconds = nil }
+        precondition(tool.list.pinnedID == pin && tool.button.attributedTitle.string.hasPrefix("春节 "))
+        var goal = Countdown(date: cal.date(from: DateComponents(year: 2026, month: 12, day: 25))!)
+        goal.name = "旅行计划"
+        goal.icon = "✈️"
+        goal.theme = "ocean"
+        goal.setMilestone(10000)
         let month = cal.date(from: DateComponents(year: 2027, month: 2, day: 6))!
         func picker(_ date: Date, _ lunar: Bool, _ page: CountdownDatePicker.Page = .days) -> NSView {
             NSHostingView(rootView: CountdownDatePicker(date: date, lunar: lunar, today: tool.today, page: page, cancel: {}, choose: { _, _ in })
@@ -63,6 +77,8 @@ import SwiftUI
             ("countdown-years", picker(month, false, .years)),
             ("countdown-months", picker(leap, true, .months)),
             ("countdown", tool.settingsView()),
+            ("countdown-goal", NSHostingView(rootView: CountdownBoard(tool: tool, editing: goal))),
+            ("countdown-rotation", NSHostingView(rootView: CountdownRotation(tool: tool, close: {}).padding(20).background(Color(nsColor: .windowBackgroundColor)))),
             ("countdown-month", NSHostingView(rootView: CountdownBoard(tool: tool, selected: month))),
             ("countdown-settings", NSHostingView(rootView: CountdownBoard(tool: tool, editing: Countdown(date: tool.today)))),
             ("countdown-light", NSHostingView(rootView: CountdownBoard(tool: tool, editing: tool.list.items[2]))),
@@ -76,6 +92,12 @@ import SwiftUI
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/\(name).png"))
         }
+        let photo = try CountdownTool.thumbnail(URL(fileURLWithPath: ".build/countdown-goal.png"))
+        precondition(NSBitmapImageRep(data: photo)!.pixelsWide <= 600)
+        goal.photo = photo
+        let savedGoal = try JSONDecoder().decode(Countdown.self, from: JSONEncoder().encode(goal))
+        precondition(savedGoal == goal)
+        print("PASS: rotation, pin restore, thumbnail, milestone and style persistence")
         let pinned = tool.list.pinned!
         tool.change { $0.move(pinned.id, step: -1) }
         let reordered = CountdownTool(defaults: defaults)

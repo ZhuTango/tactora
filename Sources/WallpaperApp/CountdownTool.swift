@@ -1,5 +1,7 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
+import ImageIO
 
 private struct CardFrames: PreferenceKey {
     static let defaultValue: [UUID: CGRect] = [:]
@@ -97,6 +99,9 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
     @Published private(set) var today = Date()
     @Published private(set) var list: CountdownList
     private var observers: [Any] = []
+    private var rotationTimer: Timer?
+    private var menuIndex = 0
+    private var menuEntries: [(NSAttributedString, String)] = []
     private var reminderTimer: Timer?
     private var reminderPanel: NSPanel?
     private var showing: [CountdownReminder] = []
@@ -178,6 +183,8 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
     }
 
     func stop() {
+        rotationTimer?.invalidate()
+        rotationTimer = nil
         reminderTimer?.invalidate()
         reminderTimer = nil
         hideReminders()
@@ -204,21 +211,67 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
         guard ToolFeature.countdown.isEnabled(in: defaults) else { return }
         today = now()
         checkReminders()
-        guard let item = list.pinned, let target = item.target(from: today) else {
+        refreshMenu()
+    }
+
+    private func refreshMenu() {
+        rotationTimer?.invalidate()
+        rotationTimer = nil
+        menuIndex = 0
+        menuEntries = list.menuItems(at: today).compactMap { item in
+            guard let target = item.target(from: today) else { return nil }
+            let days = Countdown.days(to: target, from: today)
+            let value = days == 0 ? tr("今天", "Today") : (days < 0 ? "+" : "−") + String(abs(days)) + tr("天", "d")
+            let name = item.name.count > 6 ? String(item.name.prefix(6)) + "…" : item.name
+            let title = NSAttributedString(string: name + " " + value, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.black
+            ])
+            return (title, item.displayName(at: target) + " · " + value)
+        }
+        guard !menuEntries.isEmpty else {
             button.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: nil)
             button.toolTip = tr("倒计时与纪念日", "Countdowns & anniversaries")
             button.segmentWidth = 28
             return
         }
-        let days = Countdown.days(to: target, from: today)
-        let value = days == 0 ? tr("今天", "Today") : (days < 0 ? "+" : "−") + String(abs(days)) + tr("天", "d")
-        let name = item.name.count > 6 ? String(item.name.prefix(6)) + "…" : item.name
         button.image = nil
-        button.attributedTitle = NSAttributedString(string: name + " " + value, attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.black
-        ])
-        button.toolTip = item.name + " · " + value
-        button.segmentWidth = ceil(button.attributedTitle.size().width) + 12
+        button.attributedTitle = menuEntries[0].0
+        button.toolTip = menuEntries[0].1
+        button.segmentWidth = ceil(menuEntries.map { $0.0.size().width }.max()!) + 12
+        guard menuEntries.count > 1, let seconds = list.rotationSeconds, !observers.isEmpty else { return }
+        rotationTimer = Timer.scheduledTimer(withTimeInterval: Double(max(5, seconds)), repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.rotate() }
+        }
+    }
+
+    func rotate() {
+        guard rotationTimer != nil, !popover.isShown, menuEntries.count > 1 else { return }
+        menuIndex = (menuIndex + 1) % menuEntries.count
+
+        button.attributedTitle = menuEntries[menuIndex].0
+        button.toolTip = menuEntries[menuIndex].1
+        button.onChange()
+    }
+
+    func choosePhoto() throws -> Data? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        popover.behavior = .applicationDefined
+        defer { popover.behavior = .transient }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return try Self.thumbnail(url)
+    }
+
+    static func thumbnail(_ url: URL) throws -> Data {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                       kCGImageSourceCreateThumbnailWithTransform: true,
+                                       kCGImageSourceThumbnailMaxPixelSize: 600]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.76])
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return data
     }
 
     func settingsView() -> NSView { NSHostingView(rootView: CountdownBoard(tool: self)) }
@@ -231,7 +284,7 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
     func toggle() {
         if popover.isShown { close(); return }
         guard let host = button.host, !button.isHidden else { return }
-        update()
+        if !Countdown.solar.isDate(today, inSameDayAs: now()) { update() }
         // Establish the final size before AppKit positions the popover below the menu bar.
         let size = panelSize
         let controller = NSHostingController(rootView: CountdownBoard(tool: self).frame(width: size.width))
@@ -252,6 +305,7 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
 @MainActor
 struct CountdownBoard: View {
     @ObservedObject var tool: CountdownTool
+    @State private var rotation = false
     @State private var editing: Countdown?
     @State private var selected: Date?
     @State private var frames: [UUID: CGRect] = [:]
@@ -266,7 +320,9 @@ struct CountdownBoard: View {
 
     var body: some View {
         Group {
-            if let editing {
+            if rotation {
+                CountdownRotation(tool: tool) { rotation = false }
+            } else if let editing {
                 CountdownEditor(tool: tool, draft: editing) { self.editing = nil }
             } else {
                 VStack(spacing: 16) {
@@ -279,6 +335,10 @@ struct CountdownBoard: View {
                                 Button(tr("按名称", "By name")) { tool.change { $0.sort(by: .name, today: tool.today) } }
                             }
                         Spacer()
+                        Button { rotation = true } label: {
+                            Label(tr("轮播", "Rotate"), systemImage: "repeat")
+                                .foregroundStyle(tool.list.rotating ? Color.accentColor : .primary)
+                        }.help(tr("菜单栏轮播", "Menu bar rotation"))
                         Picker("", selection: Binding(get: { selected != nil }, set: { selected = $0 ? tool.today : nil })) {
                             Text(tr("全部", "All")).tag(false)
                             Text(tr("月历", "Month")).tag(true)
@@ -316,11 +376,11 @@ struct CountdownBoard: View {
         let target = item.target(from: tool.today)
         let days = target.map { Countdown.days(to: $0, from: tool.today) }
         let pinned = tool.list.pinnedID == item.id
-        let color: Color = item.mode == .since ? .purple : item.lunar ? .orange : .blue
+        let color: Color = item.customBackground ? .white : item.mode == .since ? .purple : item.lunar ? .orange : .blue
         return ZStack(alignment: .top) {
             Group {
                 VStack(spacing: 6) {
-                    Text(item.name).font(.headline).lineLimit(1).padding(.horizontal, 32)
+                    Text(item.displayName(at: target)).font(.headline).lineLimit(1).minimumScaleFactor(0.75).padding(.horizontal, 38)
                     if let days, let target {
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
                             if days != 0 { Text(days > 0 ? tr("还有", "In") : tr("已过", "Past")).font(.caption) }
@@ -328,26 +388,42 @@ struct CountdownBoard: View {
                                 .font(.system(size: 38, weight: .semibold, design: .rounded)).foregroundStyle(color)
                             if days != 0 { Text(tr("天", abs(days) == 1 ? "day" : "days")).font(.caption) }
                         }
-                        Text((item.lunar ? LunarDate(target).fullLabel + " · " : "") + target.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: countdownLocale)))
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text(item.caption(target, today: tool.today))
+                            .font(.caption).foregroundStyle(item.customBackground ? Color.white.opacity(0.9) : .secondary)
+                            .lineLimit(1).minimumScaleFactor(0.75)
                     } else { Text(tr("暂无匹配日期", "No matching date")) }
                 }.frame(maxWidth: .infinity).frame(height: height)
-                .background(LinearGradient(colors: [color.opacity(0.18), color.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 15))
+                .background { CardBackdrop(item: item, fallback: color) }
                 .contentShape(Rectangle())
             }.onTapGesture { editing = item }
+            .contextMenu {
+                Button(tr("从这天创建里程碑", "New milestone from this date")) {
+                    var goal = Countdown(date: item.startDate)
+                    let days = item.nextThousand(from: tool.today)
+                    goal.setMilestone(min(99999, days))
+                    goal.name = item.name + tr("里程碑", " milestone")
+                    goal.theme = "ocean"
+                    goal.icon = "🏆"
+                    editing = goal
+                }
+            }
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { editing = item }
             .help(tr("点击编辑，拖动排序", "Click to edit, drag to reorder"))
             HStack {
-                Button { tool.change { $0.pinnedID = pinned ? nil : item.id } } label: {
-                    Image(systemName: pinned ? "pin.fill" : "pin").frame(width: 24, height: 24).foregroundStyle(pinned ? color : .secondary)
-                }.help(pinned ? tr("取消固定", "Unpin") : tr("固定到菜单栏", "Pin to menu bar"))
+                Button {
+                    if tool.list.rotating { rotation = true }
+                    else { tool.change { $0.pinnedID = pinned ? nil : item.id } }
+                } label: {
+                    Image(systemName: tool.list.rotating && tool.list.rotationIDs?.contains(item.id) == true ? "repeat" : pinned ? "pin.fill" : "pin").frame(width: 24, height: 24).foregroundStyle(pinned ? color : .secondary)
+                }.help(tool.list.rotating ? tr("管理轮播", "Manage rotation") : pinned ? tr("取消固定", "Unpin") : tr("固定到菜单栏", "Pin to menu bar"))
                 Spacer()
                 Button { selected = target ?? item.date } label: {
                     Image(systemName: "calendar").frame(width: 24, height: 24)
                 }.help(tr("在月历中查看", "Show in month")).accessibilityLabel(tr("在月历中查看", "Show in month"))
             }.padding(12)
         }.buttonStyle(.plain)
+        .foregroundStyle(item.customBackground ? Color.white : .primary)
         .accessibilityAction(named: Text(tr("前移", "Move earlier"))) { tool.change { $0.move(item.id, step: -1) } }
         .accessibilityAction(named: Text(tr("后移", "Move later"))) { tool.change { $0.move(item.id, step: 1) } }
     }
@@ -463,6 +539,11 @@ private struct CountdownEditor: View {
     @State private var initialized = false
     @State private var confirming = false
     @State private var picking = false
+    @State private var appearance = false
+    @State private var amount = ""
+    private var invalidAmount: Bool {
+        draft.kind == .milestone && !(1...99999).contains(Int(amount) ?? 0)
+    }
     @FocusState private var focused: Bool
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -470,7 +551,7 @@ private struct CountdownEditor: View {
             Text(label).font(.body.weight(.medium)).frame(width: 74, alignment: .leading)
             content()
             Spacer(minLength: 0)
-        }.frame(height: 39)
+        }.frame(height: draft.kind == .milestone ? 34 : 39)
     }
 
     private func preview(_ name: String) -> some View {
@@ -479,7 +560,7 @@ private struct CountdownEditor: View {
         let date = day.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale))
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 7) {
-                Text(name.isEmpty ? tr("新的日子", "New event") : name)
+                Text(name.isEmpty ? (draft.icon ?? "") + tr("新的日子", "New event") : draft.displayName(at: next))
                     .font(.system(size: 19, weight: .semibold)).lineLimit(1)
                 Text((draft.mode == .yearly ? tr("下次 ", "Next ") : "") + date + "  ·  " + LunarDate(day).fullLabel).font(.callout).lineLimit(1).minimumScaleFactor(0.85)
             }.frame(maxWidth: 230, alignment: .leading)
@@ -496,7 +577,10 @@ private struct CountdownEditor: View {
             } else { Text(tr("暂无匹配日期", "No match")) }
         }
         .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 80)
-        .background(CountdownLandscape(anniversary: draft.mode == .since))
+        .background {
+            if draft.customBackground { CardBackdrop(item: draft, fallback: .blue) }
+            else { CountdownLandscape(anniversary: draft.mode == .since) }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -505,8 +589,8 @@ private struct CountdownEditor: View {
         let existing = tool.list.items.contains { $0.id == draft.id }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if picking {
-            CountdownDatePicker(date: draft.date, lunar: draft.lunar, today: tool.today, cancel: { picking = false }) { date, lunar in
-                draft.date = date
+            CountdownDatePicker(date: draft.startDate, lunar: draft.lunar, today: tool.today, cancel: { picking = false }) { date, lunar in
+                draft.startDate = date
                 draft.lunar = lunar
                 picking = false
             }
@@ -517,93 +601,137 @@ private struct CountdownEditor: View {
 
     private func form(existing: Bool, name: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(existing ? tr("编辑日期", "Edit date") : tr("添加日期", "Add date")).font(.title2.bold())
-            preview(name)
-            VStack(spacing: 0) {
-                field(tr("名称", "Name")) {
-                    TextField(tr("名称", "Name"), text: $draft.name, prompt: Text(tr("例如：春节、结婚纪念日", "Birthday, anniversary…")))
-                        .textFieldStyle(.roundedBorder).focused($focused)
-                }
-                Divider()
-                field(tr("类型", "Type")) {
-                    Picker(tr("类型", "Type"), selection: $draft.mode) {
-                        Text(tr("倒计时", "Countdown")).tag(Countdown.Mode.once)
-                        Text(tr("每年重复", "Yearly")).tag(Countdown.Mode.yearly)
-                        Text(tr("纪念日", "Days since")).tag(Countdown.Mode.since)
-                    }.labelsHidden().pickerStyle(.segmented).help(hint)
-                }
-                Divider()
-                field(tr("历法", "Calendar")) {
-                    Picker(tr("历法", "Calendar"), selection: $draft.lunar) {
-                        Text(tr("公历", "Gregorian")).tag(false)
-                        Text(tr("农历", "Lunar")).tag(true)
-                    }.labelsHidden().pickerStyle(.segmented)
-                }
-                Divider()
-                field(tr("日期", "Date")) {
-                    Button { focused = false; picking = true } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "calendar").foregroundStyle(Color.accentColor)
-                            Text(draft.date.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale)))
-                            Text(LunarDate(draft.date).fullLabel).foregroundStyle(.secondary)
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-                        }.padding(.horizontal, 10).frame(height: 32)
-                        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(tr("选择日期", "Choose date"))
-                }
-                Divider()
-                field(tr("提醒", "Remind")) {
-                    ForEach(Countdown.offsets, id: \.self) { days in
-                        Toggle(days == 0 ? tr("当天", "On day") : days == 1 ? tr("提前 1 天", "1 day") : tr("提前 5 天", "5 days"),
-                               isOn: Binding(get: { draft.enabledDays.contains(days) }, set: { on in
-                                   if on { draft.enabledDays.insert(days) } else { draft.enabledDays.remove(days) }
-                               })).toggleStyle(.checkbox).fixedSize()
-                    }
-                    Text("09:00").foregroundStyle(.secondary).fixedSize()
-                }.help(tr("方寸运行时按本地时间提醒，纪念日每年提醒", "Local time while Tactora runs. Anniversaries repeat yearly."))
-                Divider()
-                HStack {
-                    Label(tr("固定到菜单栏", "Pin to menu bar"), systemImage: "pin")
-                    Spacer()
-                    if pinned, let previous = tool.list.pinned, previous.id != draft.id {
-                        Text(tr("将替换「\(previous.name)」", "Replaces \(previous.name)")).lineLimit(1).foregroundStyle(.secondary)
-                    }
-                    Toggle(tr("固定到菜单栏", "Pin to menu bar"), isOn: $pinned).labelsHidden().toggleStyle(.switch).controlSize(.small)
-                }.frame(height: 39)
-            }
-            .padding(.horizontal, 16)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.08)))
             HStack {
-                if existing {
-                    Button(tr("删除", "Delete"), role: .destructive) { confirming = true }
-                        .alert(tr("删除「\(draft.name)」？", "Delete “\(draft.name)”?"), isPresented: $confirming) {
-                            Button(tr("取消", "Cancel"), role: .cancel) {}
-                            Button(tr("删除", "Delete"), role: .destructive) {
-                                tool.change { $0.remove(draft.id) }
-                                done()
-                            }
-                        }
-                }
+                Text(existing ? tr("编辑日期", "Edit date") : tr("添加日期", "Add date")).font(.title2.bold())
                 Spacer()
-                Button(tr("取消", "Cancel"), action: done).keyboardShortcut(.cancelAction)
-                Button(tr("保存", "Save")) {
-                    draft.name = name
-                    tool.change { $0.save(draft, pinned: pinned) }
-                    done()
-                }.buttonStyle(.borderedProminent).disabled(name.isEmpty).keyboardShortcut(.defaultAction)
+                Picker("", selection: $appearance) {
+                    Text(tr("日期", "Date")).tag(false)
+                    Text(tr("外观", "Style")).tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 142)
             }
+            preview(name)
+            if appearance {
+                CountdownAppearance(item: $draft, choose: tool.choosePhoto)
+            } else {
+                details
+            }
+            actions(existing: existing, name: name)
         }.frame(maxWidth: 580).onAppear {
             guard !initialized else { return }
             initialized = true
             pinned = tool.list.pinnedID == draft.id
+            amount = String(draft.milestoneDays ?? 1000)
             focused = true
         }
     }
 
+    private var details: some View {
+        VStack(spacing: 0) {
+            field(tr("名称", "Name")) {
+                TextField(tr("名称", "Name"), text: $draft.name, prompt: Text(tr("例如：春节、结婚纪念日", "Birthday, anniversary…")))
+                    .textFieldStyle(.roundedBorder).focused($focused)
+            }
+            Divider()
+            field(tr("类型", "Type")) {
+                Picker(tr("类型", "Type"), selection: Binding(get: { draft.kind }, set: { kind in
+                    draft.kind = kind
+                    if kind == .milestone { draft.setMilestone(Int(amount) ?? 1000) }
+                })) {
+                    Text(tr("倒计时", "Countdown")).tag(Countdown.Kind.once)
+                    Text(tr("每年重复", "Yearly")).tag(Countdown.Kind.yearly)
+                    Text(tr("纪念日", "Since")).tag(Countdown.Kind.since)
+                    Text(tr("生日", "Birthday")).tag(Countdown.Kind.birthday)
+                    Text(tr("里程碑", "Milestone")).tag(Countdown.Kind.milestone)
+                }.labelsHidden().pickerStyle(.segmented).help(hint)
+            }
+            Divider()
+            field(tr("历法", "Calendar")) {
+                Picker(tr("历法", "Calendar"), selection: $draft.lunar) {
+                    Text(tr("公历", "Gregorian")).tag(false)
+                    Text(tr("农历", "Lunar")).tag(true)
+                }.labelsHidden().pickerStyle(.segmented)
+            }
+            Divider()
+            if draft.kind == .milestone {
+                field(tr("目标天数", "Days")) {
+                    TextField("1–99999", text: Binding(get: { amount }, set: { text in
+                        amount = String(text.filter { $0.isNumber }.prefix(5))
+                        if let n = Int(amount) { draft.setMilestone(n) }
+                    })).frame(width: 66).textFieldStyle(.roundedBorder)
+                    ForEach([1000, 5000, 10000], id: \.self) { days in
+                        Button(String(days)) { amount = String(days); draft.setMilestone(days) }.controlSize(.small)
+                    }
+                    Button(tr("下个整千", "Next 1k")) {
+                        let days = draft.nextThousand(from: tool.today)
+                        amount = String(days)
+                        draft.setMilestone(days)
+                    }.controlSize(.small).disabled(draft.nextThousand(from: tool.today) > 99999)
+                }
+                Divider()
+            }
+            field(draft.kind == .milestone ? tr("起始日", "Start") : draft.kind == .birthday ? tr("出生日期", "Born") : tr("日期", "Date")) {
+                Button { focused = false; picking = true } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "calendar").foregroundStyle(Color.accentColor)
+                        Text(draft.startDate.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale)))
+                        Text(LunarDate(draft.startDate).fullLabel).foregroundStyle(.secondary)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                    }.padding(.horizontal, 10).frame(height: 32)
+                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).help(tr("选择日期", "Choose date"))
+            }
+            Divider()
+            field(tr("提醒", "Remind")) {
+                ForEach(Countdown.offsets, id: \.self) { days in
+                    Toggle(days == 0 ? tr("当天", "On day") : days == 1 ? tr("提前 1 天", "1 day") : tr("提前 5 天", "5 days"),
+                           isOn: Binding(get: { draft.enabledDays.contains(days) }, set: { on in
+                               if on { draft.enabledDays.insert(days) } else { draft.enabledDays.remove(days) }
+                           })).toggleStyle(.checkbox).fixedSize()
+                }
+                Text("09:00").foregroundStyle(.secondary).fixedSize()
+            }.help(tr("方寸运行时按本地时间提醒，纪念日每年提醒", "Local time while Tactora runs. Anniversaries repeat yearly."))
+            Divider()
+            HStack {
+                Label(tool.list.rotating ? tr("关闭轮播后固定", "Pin when rotation is off") : tr("固定到菜单栏", "Pin to menu bar"), systemImage: "pin")
+                Spacer()
+                if pinned, let previous = tool.list.pinned, previous.id != draft.id {
+                    Text(tr("将替换「\(previous.name)」", "Replaces \(previous.name)")).lineLimit(1).foregroundStyle(.secondary)
+                }
+                Toggle(tr("固定到菜单栏", "Pin to menu bar"), isOn: $pinned).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }.frame(height: draft.kind == .milestone ? 34 : 39)
+        }
+        .padding(.horizontal, 16)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.08)))
+    }
+
+    private func actions(existing: Bool, name: String) -> some View {
+        HStack {
+            if existing {
+                Button(tr("删除", "Delete"), role: .destructive) { confirming = true }
+                    .alert(tr("删除「\(draft.name)」？", "Delete “\(draft.name)”?"), isPresented: $confirming) {
+                        Button(tr("取消", "Cancel"), role: .cancel) {}
+                        Button(tr("删除", "Delete"), role: .destructive) {
+                            tool.change { $0.remove(draft.id) }
+                            done()
+                        }
+                    }
+            }
+            Spacer()
+            Button(tr("取消", "Cancel"), action: done).keyboardShortcut(.cancelAction)
+            Button(tr("保存", "Save")) {
+                draft.name = name
+                tool.change { $0.save(draft, pinned: pinned) }
+                done()
+            }.buttonStyle(.borderedProminent).disabled(name.isEmpty || invalidAmount).keyboardShortcut(.defaultAction)
+        }
+    }
+
     private var hint: String {
+        if draft.kind == .milestone { return tr("从起始日算起，满指定天数的日期。", "Days elapsed from the start date.") }
+        if draft.kind == .birthday { return tr("按所选历法每年计算生日年龄。", "Age on the next birthday in this calendar.") }
         switch draft.mode {
         case .once: return tr("到期后显示已过天数。", "Shows elapsed days after the date.")
         case .since: return tr("从所选日期累计天数，当天为第 0 天。", "Counts elapsed days from the original date, starting at zero.")
@@ -894,5 +1022,165 @@ private struct CountdownLandscape: View {
                 context.fill(ridge, with: .color(sky[0].opacity(0.44 + Double(layer) * 0.22)))
             }
         }.accessibilityHidden(true)
+    }
+}
+
+@MainActor private extension Countdown {
+    var customBackground: Bool { photo != nil || theme != nil }
+
+    func displayName(at target: Date?) -> String {
+        let prefix = icon.map { $0 + " " } ?? ""
+        if let target, let age = age(at: target), age > 0 {
+            return prefix + name + tr(" · 满 \(age) 岁", " · Turns \(age)")
+        }
+        return prefix + name
+    }
+
+    func caption(_ target: Date, today: Date) -> String {
+        let dateText = target.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: countdownLocale))
+        if let days = milestoneDays { return tr("满 \(days) 天", "Day \(days)") + " · " + dateText }
+        if mode == .since, target <= today {
+            let n = nextThousand(from: today)
+            let left = n - Countdown.days(to: today, from: target)
+            return left == 0 ? tr("今天满 \(n) 天", "Day \(n) today") :
+                tr("距 \(n) 天还有 \(left) 天", "\(left)d until day \(n)")
+        }
+        return (lunar ? LunarDate(target).fullLabel + " · " : "") + dateText
+    }
+}
+
+private enum CardPalette: String, CaseIterable {
+    case ocean, dusk, peach, jade, iris, slate
+    var colors: [Color] {
+        let values: [Int]
+        switch self {
+        case .ocean: values = [0x14628B, 0x26346D]
+        case .dusk: values = [0xAD4065, 0x552C62]
+        case .peach: values = [0xB4542B, 0x77303B]
+        case .jade: values = [0x167464, 0x173949]
+        case .iris: values = [0x7452BE, 0x373274]
+        case .slate: values = [0x526175, 0x202632]
+        }
+        return values.map { Color(red: Double($0 >> 16)/255, green: Double(($0 >> 8) & 255)/255, blue: Double($0 & 255)/255) }
+    }
+    @MainActor var title: String {
+        switch self {
+        case .ocean: return tr("海蓝", "Ocean")
+        case .dusk: return tr("晚霞", "Dusk")
+        case .peach: return tr("琥珀", "Amber")
+        case .jade: return tr("松绿", "Jade")
+        case .iris: return tr("鸢尾", "Iris")
+        case .slate: return tr("岩灰", "Slate")
+        }
+    }
+}
+
+private struct CardBackdrop: View {
+    let item: Countdown
+    let fallback: Color
+    var body: some View {
+        GeometryReader { proxy in
+            if let data = item.photo, let image = NSImage(data: data) {
+                Image(nsImage: image).resizable().scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+                    .overlay(.black.opacity(0.49))
+            } else {
+                let palette = item.theme.flatMap(CardPalette.init(rawValue:))
+                LinearGradient(colors: palette?.colors ?? [fallback.opacity(0.18), fallback.opacity(0.05)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: 15))
+    }
+}
+
+struct CountdownRotation: View {
+    @ObservedObject var tool: CountdownTool
+    let close: () -> Void
+    @State private var selection: Set<UUID> = []
+    @State private var interval = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(tr("菜单栏轮播", "Menu bar rotation")).font(.title2.bold())
+            Picker(tr("切换间隔", "Interval"), selection: $interval) {
+                Text(tr("关闭", "Off")).tag(0)
+                ForEach([5, 15, 30, 60], id: \.self) { n in Text(tr("\(n) 秒", "\(n)s")).tag(n) }
+            }.pickerStyle(.segmented)
+            Text(tr("至少选两项，从最近的日期开始轮播。关闭后恢复原来的固定项。", "Choose two or more dates. Nearest first. Turn off to restore the pin."))
+                .font(.callout).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(tool.list.items) { item in
+                        let target = item.target(from: tool.today)
+                        HStack {
+                            Toggle(item.displayName(at: target), isOn: Binding(get: { selection.contains(item.id) }, set: { on in
+                                if on { selection.insert(item.id) } else { selection.remove(item.id) }
+                            })).toggleStyle(.checkbox).lineLimit(1)
+                            Spacer()
+                            if let target {
+                                Text(target.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: countdownLocale))).foregroundStyle(.secondary)
+                            }
+                        }.frame(height: 40)
+                        Divider()
+                    }
+                }.padding(.horizontal, 14)
+            }.background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+            HStack {
+                Text(tr("已选 \(selection.count) 项", "\(selection.count) selected")).foregroundStyle(.secondary)
+                Spacer()
+                Button(tr("取消", "Cancel"), action: close).keyboardShortcut(.cancelAction)
+                Button(tr("保存", "Save")) {
+                    tool.change { $0.rotationIDs = selection; $0.rotationSeconds = interval == 0 ? nil : interval }
+                    close()
+                }.disabled(interval != 0 && selection.count < 2).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+        }.onAppear {
+            selection = tool.list.rotationIDs ?? Set(tool.list.items.map(\.id))
+            interval = tool.list.rotationSeconds ?? 0
+        }
+    }
+}
+
+private struct CountdownAppearance: View {
+    @Binding var item: Countdown
+    let choose: () throws -> Data?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(tr("渐变背景", "Gradient")).font(.headline)
+            HStack(spacing: 12) {
+                Button(tr("默认", "Default")) { item.theme = nil; item.photo = nil }
+                ForEach(CardPalette.allCases, id: \.rawValue) { palette in
+                    Button { item.theme = palette.rawValue; item.photo = nil } label: {
+                        RoundedRectangle(cornerRadius: 10).fill(LinearGradient(colors: palette.colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 46, height: 34)
+                            .overlay { if item.theme == palette.rawValue && item.photo == nil { Image(systemName: "checkmark").bold().foregroundStyle(.white) } }
+                    }.buttonStyle(.plain).help(palette.title).accessibilityLabel(palette.title)
+                }
+            }
+            HStack {
+                Button { do { if let data = try choose() { item.photo = data } } catch { failed = true } } label: {
+                    Label(tr("选择照片", "Choose photo"), systemImage: "photo")
+                }.alert(tr("无法读取图片", "Could not load photo"), isPresented: $failed) {}
+                if item.photo != nil { Button(tr("移除照片", "Remove photo")) { item.photo = nil } }
+                Text(tr("仅在本机保留缩略图", "Only a thumbnail is stored locally")).font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            HStack {
+                Text(tr("图标", "Icon")).font(.headline)
+                TextField(tr("表情", "Emoji"), text: Binding(get: { item.icon ?? "" }, set: { value in
+                    item.icon = value.first.map(String.init)
+                })).frame(width: 60)
+                Button(tr("清除", "Clear")) { item.icon = nil }
+            }
+            HStack {
+                ForEach(["🎂","❤️","🏆","🌙","🎉","✈️","🌸","⭐️","🏡","🎓"], id: \.self) { icon in
+                    Button(icon) { item.icon = icon }.buttonStyle(.plain).font(.title2)
+                        .frame(width: 32, height: 30).background(.primary.opacity(item.icon == icon ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
     }
 }

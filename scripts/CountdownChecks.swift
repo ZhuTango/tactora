@@ -9,6 +9,29 @@ import Foundation
         precondition(Countdown.days(to: date(2026, 3, 9), from: date(2026, 3, 8)) == 1)
         precondition(Countdown.days(to: date(2026, 11, 2), from: date(2026, 11, 1)) == 1)
         precondition(Countdown.days(to: today, from: today.addingTimeInterval(86399)) == 0)
+        var goal = Countdown(date: date(2026, 12, 25))
+        goal.setMilestone(10000)
+        precondition(goal.kind == .milestone && goal.date == date(2054, 5, 12))
+        precondition(goal.matches(date(2054, 5, 12)) && !goal.matches(goal.startDate))
+        precondition(goal.startDate == date(2026, 12, 25))
+        goal.setMilestone(5000)
+        goal.startDate = date(2020, 9, 14)
+        precondition(goal.nextThousand(from: today) == 3000 && goal.nextThousand(from: goal.date) == 5000)
+        precondition(Countdown.days(to: goal.date, from: goal.startDate) == 5000)
+        goal.kind = .since
+        precondition(goal.date == date(2020, 9, 14) && goal.milestoneDays == nil)
+        var ageSample = Countdown(date: date(2000, 2, 29))
+        ageSample.mode = .yearly
+        ageSample.name = "生日"
+        precondition(ageSample.kind == .birthday && ageSample.age(at: ageSample.target(from: today)!) == 28)
+        ageSample.kind = .yearly
+        precondition(ageSample.age(at: today) == nil)
+        ageSample.kind = .birthday
+        ageSample.date = date(1990, 3, 2)
+        ageSample.lunar = true
+        precondition(ageSample.age(at: ageSample.target(from: today)!) == 37)
+        ageSample.date = date(1950, 5, 3)
+        precondition(ageSample.age(at: ageSample.target(from: today)!) == 77)
         let past = Countdown(date: date(2026, 1, 1))
         precondition(past.target(from: today) == past.date && !past.matches(date(2027, 1, 1)))
         var spring = Countdown(date: date(2026, 2, 17))
@@ -104,6 +127,14 @@ import Foundation
         list.remove(past.id)
         list.remove(feb.id)
         precondition(list.pinned == nil && list.items == [spring])
+        var carousel = CountdownList(items: [goal, spring, ageSample], pinnedID: goal.id)
+        carousel.rotationIDs = [goal.id, spring.id, ageSample.id]
+        carousel.rotationSeconds = 15
+        precondition(carousel.menuItems(at: today) == [spring, ageSample, goal])
+        carousel.remove(spring.id)
+        carousel.remove(ageSample.id)
+        precondition(!carousel.rotating && carousel.menuItems(at: today) == [goal])
+        print("PASS: milestone calculation, leap birthday, lunar age across cycles and rotation order")
         print("PASS: lunar years, leap months, leap days, elapsed days and pin persistence")
     }
 }

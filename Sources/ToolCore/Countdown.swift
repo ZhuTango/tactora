@@ -6,6 +6,56 @@ struct Countdown: Codable, Identifiable, Equatable {
     var name = ""
     var mode = Mode.once
     var lunar = false
+    // Keep the persisted mode and target readable by earlier versions.
+    enum Kind { case once, yearly, since, birthday, milestone }
+    var birthday: Bool?
+    var milestoneDays: Int?
+    var theme: String?
+    var icon: String?
+    var photo: Data?
+
+    var kind: Kind {
+        get {
+            switch mode {
+            case .once: return milestoneDays == nil ? .once : .milestone
+            case .since: return .since
+            case .yearly: return (birthday ?? (name.contains("生日") || name.localizedCaseInsensitiveContains("birthday"))) ? .birthday : .yearly
+            }
+        }
+        set {
+            let origin = startDate
+            birthday = newValue == .birthday
+            mode = newValue == .since ? .since : (newValue == .yearly || newValue == .birthday ? .yearly : .once)
+            milestoneDays = newValue == .milestone ? (milestoneDays ?? 1000) : nil
+            startDate = origin
+        }
+    }
+
+    var startDate: Date {
+        get { Self.solar.date(byAdding: .day, value: -(milestoneDays ?? 0), to: date) ?? date }
+        set { date = Self.solar.date(byAdding: .day, value: milestoneDays ?? 0, to: newValue) ?? newValue }
+    }
+
+    mutating func setMilestone(_ days: Int) {
+        guard (1...99999).contains(days) else { return }
+        let origin = startDate
+        kind = .milestone
+        milestoneDays = days
+        startDate = origin
+    }
+
+    func nextThousand(from today: Date) -> Int {
+        let elapsed = Self.days(to: today, from: startDate)
+        return max(1, (elapsed + 999) / 1000) * 1000
+    }
+
+    func age(at target: Date) -> Int? {
+        guard kind == .birthday else { return nil }
+        let cal = lunar ? Self.chinese : Self.solar
+        guard let birth = cal.dateInterval(of: .year, for: date)?.start,
+              let year = cal.dateInterval(of: .year, for: target)?.start else { return nil }
+        return cal.dateComponents([.year], from: birth, to: year).year
+    }
     // Missing in existing records. An explicit empty set disables all reminders.
     var reminderDays: Set<Int>?
     static let offsets = [5, 1, 0]
@@ -99,6 +149,19 @@ struct CountdownReminder: Identifiable, Equatable {
 
 struct CountdownList: Codable {
     var items: [Countdown] = []
+    var rotationIDs: Set<UUID>?
+    var rotationSeconds: Int?
+    var rotating: Bool { (rotationSeconds ?? 0) > 0 && (rotationIDs?.count ?? 0) > 1 }
+
+    func menuItems(at today: Date) -> [Countdown] {
+        guard rotating, let ids = rotationIDs else { return [pinned].compactMap { $0 } }
+        return items.filter { ids.contains($0.id) }.compactMap { item -> (Countdown, Int)? in
+            guard let date = item.target(from: today) else { return nil }
+            let days = Countdown.days(to: date, from: today)
+            return (item, days >= 0 ? days : Int.max)
+        }.sorted { $0.1 < $1.1 }.map { $0.0 }
+    }
+
     var pinnedID: UUID?
     var pinned: Countdown? { items.first { $0.id == pinnedID } }
 
@@ -138,6 +201,8 @@ struct CountdownList: Codable {
 
     mutating func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
+        rotationIDs?.remove(id)
+        if (rotationIDs?.count ?? 0) < 2 { rotationSeconds = nil }
         if pinnedID == id { pinnedID = nil }
     }
 }
