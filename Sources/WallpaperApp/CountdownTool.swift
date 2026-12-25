@@ -1,6 +1,26 @@
 import SwiftUI
 import AppKit
 
+private struct CardFrames: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+enum CountdownLayout {
+    static let gap: CGFloat = 12
+    static let cardHeight: CGFloat = 136
+    static let header: CGFloat = 28
+    static let chrome: CGFloat = 40 + 16 + header
+    static let rowLimit = 4
+
+    static func height(count: Int, available: CGFloat) -> CGFloat {
+        let rows = CGFloat(min(rowLimit, (count + 1) / 2))
+        return min(available, max(464, chrome + rows * (cardHeight + gap) - gap))
+    }
+}
+
 @MainActor private func tr(_ zh: String, _ en: String) -> String { AppLanguage.english ? en : zh }
 
 @MainActor private var countdownLocale: Locale { Locale(identifier: tr("zh_CN", "en_US")) }
@@ -30,6 +50,10 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
         guard let data = try? JSONEncoder().encode(updated) else { return }
         defaults.set(data, forKey: Self.key)
         list = updated
+        if popover.isShown, popover.contentSize != panelSize {
+            popover.contentViewController?.preferredContentSize = panelSize
+            popover.contentSize = panelSize
+        }
         update()
     }
 
@@ -75,13 +99,18 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
 
     func settingsView() -> NSView { NSHostingView(rootView: CountdownBoard(tool: self)) }
     func close() { if popover.isShown { popover.close() } }
+    private var panelSize: NSSize {
+        let available = (button.host?.window?.screen?.visibleFrame.height ?? 800) - 40
+        return NSSize(width: 544, height: CountdownLayout.height(count: list.items.count, available: available))
+    }
+
     func toggle() {
         if popover.isShown { close(); return }
         guard let host = button.host, !button.isHidden else { return }
         update()
         // Establish the final size before AppKit positions the popover below the menu bar.
-        let size = NSSize(width: 544, height: 464)
-        let controller = NSHostingController(rootView: CountdownBoard(tool: self).frame(width: size.width, height: size.height))
+        let size = panelSize
+        let controller = NSHostingController(rootView: CountdownBoard(tool: self).frame(width: size.width))
         controller.sizingOptions = []
         controller.preferredContentSize = size
         popover.contentViewController = controller
@@ -102,6 +131,8 @@ struct CountdownBoard: View {
     @State private var editing: Countdown?
     @State private var selected: Date?
     @State private var organizing = false
+    @State private var frames: [UUID: CGRect] = [:]
+    @GestureState private var drag: DragGesture.Value?
     private var cal: Calendar { Countdown.solar }
 
     init(tool: CountdownTool, selected: Date? = nil, editing: Countdown? = nil) {
@@ -136,7 +167,7 @@ struct CountdownBoard: View {
                         Button { editing = Countdown(date: selected ?? tool.today) } label: {
                             Label(tr("添加", "Add"), systemImage: "plus")
                         }.buttonStyle(.borderedProminent)
-                    }
+                    }.frame(height: CountdownLayout.header)
                     if let selected { monthView(selected) }
                     else if tool.list.items.isEmpty {
                         Spacer()
@@ -146,10 +177,13 @@ struct CountdownBoard: View {
                         Button(tr("添加日期", "Add a date")) { editing = Countdown(date: tool.today) }
                         Spacer()
                     } else {
-                        ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], spacing: 12) {
-                                ForEach(tool.list.items) { item in card(item) }
-                            }
+                        GeometryReader { area in
+                            let columns = area.size.width >= 680 ? 3 : 2
+                            let rows = min(CountdownLayout.rowLimit, (tool.list.items.count + columns - 1) / columns)
+                            let gap = CountdownLayout.gap
+                            let height = min(CountdownLayout.cardHeight, floor((area.size.height + gap) / CGFloat(max(1, rows))) - gap)
+                            let scroll = tool.list.items.count > columns * CountdownLayout.rowLimit
+                            grid(columns: columns, height: height, scroll: scroll)
                         }
                     }
                 }
@@ -159,13 +193,13 @@ struct CountdownBoard: View {
         .environment(\.locale, countdownLocale)
     }
 
-    private func card(_ item: Countdown) -> some View {
+    private func card(_ item: Countdown, height: CGFloat) -> some View {
         let target = item.target(from: tool.today)
         let days = target.map { Countdown.days(to: $0, from: tool.today) }
         let pinned = tool.list.pinnedID == item.id
         let color: Color = item.mode == .since ? .purple : item.lunar ? .orange : .blue
         return ZStack(alignment: .top) {
-            Button { editing = item } label: {
+            Group {
                 VStack(spacing: 6) {
                     Text(item.name).font(.headline).lineLimit(1).padding(.horizontal, 32)
                     if let days, let target {
@@ -178,10 +212,13 @@ struct CountdownBoard: View {
                         Text((item.lunar ? LunarDate(target).fullLabel + " · " : "") + target.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: countdownLocale)))
                             .font(.caption).foregroundStyle(.secondary)
                     } else { Text(tr("暂无匹配日期", "No matching date")) }
-                }.frame(maxWidth: .infinity).frame(height: 136)
+                }.frame(maxWidth: .infinity).frame(height: height)
                 .background(LinearGradient(colors: [color.opacity(0.18), color.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 15))
                 .contentShape(Rectangle())
-            }.help(tr("编辑日期", "Edit date"))
+            }.onTapGesture { editing = item }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { editing = item }
+            .help(tr("点击编辑，拖动排序", "Click to edit, drag to reorder"))
             HStack {
                 Button { tool.change { $0.pinnedID = pinned ? nil : item.id } } label: {
                     Image(systemName: pinned ? "pin.fill" : "pin").frame(width: 24, height: 24).foregroundStyle(pinned ? color : .secondary)
@@ -192,6 +229,43 @@ struct CountdownBoard: View {
                 }.help(tr("在月历中查看", "Show in month")).accessibilityLabel(tr("在月历中查看", "Show in month"))
             }.padding(12)
         }.buttonStyle(.plain)
+    }
+
+    private func grid(columns: Int, height: CGFloat, scroll: Bool) -> some View {
+        let gap = CountdownLayout.gap
+        let source = drag.flatMap { hit($0.startLocation) }
+        let destination = drag.flatMap { hit($0.location) }
+        return ScrollView(.vertical, showsIndicators: scroll) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap) {
+                ForEach(tool.list.items) { item in
+                    card(item, height: height)
+                        .opacity(source == item.id ? 0.84 : 1)
+                        .offset(source == item.id ? drag?.translation ?? .zero : .zero)
+                        .background(GeometryReader { geometry in
+                            Color.clear.preference(key: CardFrames.self, value: [item.id: geometry.frame(in: .named("cards"))])
+                        })
+                        .overlay {
+                            if destination == item.id && source != item.id {
+                                RoundedRectangle(cornerRadius: 15).strokeBorder(Color.accentColor, lineWidth: 2)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .zIndex(source == item.id ? 1 : 0)
+                }
+            }
+            .coordinateSpace(name: "cards")
+            .onPreferenceChange(CardFrames.self) { frames = $0 }
+            .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("cards"))
+                .updating($drag) { value, state, _ in state = value }
+                .onEnded { value in
+                    guard let from = hit(value.startLocation), let to = hit(value.location), from != to else { return }
+                    tool.change { $0.move(from, onto: to) }
+                })
+        }.scrollDisabled(!scroll)
+    }
+
+    private func hit(_ point: CGPoint) -> UUID? {
+        frames.first { $0.value.insetBy(dx: -5, dy: -5).contains(point) }?.key
     }
 
     private func monthView(_ date: Date) -> some View {

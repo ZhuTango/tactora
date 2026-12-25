@@ -4,6 +4,10 @@ import SwiftUI
 @main struct CountdownUIChecks {
     @MainActor static func main() throws {
         _ = NSApplication.shared
+        precondition(CountdownLayout.height(count: 5, available: 900) == 516)
+        precondition(CountdownLayout.height(count: 8, available: 900) == 664)
+        precondition(CountdownLayout.height(count: 9, available: 900) == 664)
+        precondition(CountdownLayout.height(count: 8, available: 620) == 620)
         let key = "countdown.tests.\(UUID())"
         let defaults = UserDefaults(suiteName: key)!
         defer { defaults.removePersistentDomain(forName: key) }
@@ -63,8 +67,8 @@ import SwiftUI
         if CommandLine.arguments.contains("--live") {
             NSApp.setActivationPolicy(.accessory)
             NSApp.finishLaunching()
-            func pumpEvents() {
-                let deadline = Date().addingTimeInterval(0.7)
+            func pumpEvents(_ duration: Double = 0.7) {
+                let deadline = Date().addingTimeInterval(duration)
                 while Date() < deadline {
                     if let event = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) {
                         NSApp.sendEvent(event)
@@ -98,7 +102,32 @@ import SwiftUI
             guard let panel, let screen = panel.screen else { fatalError("Missing countdown popover") }
             print("Popover", panel.frame, "Visible screen", screen.visibleFrame)
             precondition(panel.frame.maxY <= screen.visibleFrame.maxY + 14 && panel.frame.minY >= screen.frame.minY)
-            tool.change { $0.pinnedID = nil }
+            func checkDrag() {
+                let before = tool.list.items
+                func mouse(_ type: NSEvent.EventType, _ fraction: CGFloat) {
+                    let pt = NSPoint(x: 145 + 250 * fraction, y: panel.frame.height - 150 - 148 * fraction)
+                    let event = NSEvent.mouseEvent(with: type, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                    NSApp.postEvent(event, atStart: false)
+                    pumpEvents(0.04)
+                }
+                mouse(.leftMouseDown, 0)
+                for i in 0...20 { mouse(.leftMouseDragged, CGFloat(i) / 20) }
+                mouse(.leftMouseUp, 1)
+                pumpEvents()
+                var expected = before
+                expected.insert(expected.removeFirst(), at: 3)
+                precondition(tool.list.items == expected && tool.list.pinned == pinned)
+                precondition(CountdownTool(defaults: defaults).list.items == expected)
+            }
+            for count in 5...9 {
+                var entry = Countdown(date: tool.today)
+                entry.name = "Event \(count)"
+                tool.change { $0.save(entry, pinned: false) }
+                pumpEvents(0.35)
+                if count == 5 || count == 9 { checkDrag() }
+            }
+            print("PASS: card drag with three rows and with overflow, saved order and pin")
+            tool.change { $0.items = restored.list.items; $0.pinnedID = nil }
             tool.close()
             pumpEvents()
             precondition(!tool.button.expanded && strip.item.length == 28, "Expanded \(tool.button.expanded) length \(strip.item.length)")

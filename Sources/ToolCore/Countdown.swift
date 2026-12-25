@@ -99,6 +99,12 @@ struct CountdownList: Codable {
         items.insert(items.remove(at: index), at: index + step)
     }
 
+    mutating func move(_ id: UUID, onto target: UUID) {
+        guard id != target, let index = items.firstIndex(where: { $0.id == id }),
+              let destination = items.firstIndex(where: { $0.id == target }) else { return }
+        items.insert(items.remove(at: index), at: destination)
+    }
+
     mutating func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
         if pinnedID == id { pinnedID = nil }
