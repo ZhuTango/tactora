@@ -40,6 +40,8 @@ import SwiftUI
             ("countdown-lunar", picker(leap, true)),
             ("countdown-years", picker(month, false, .years)),
             ("countdown-months", picker(leap, true, .months)),
+            ("countdown-sort", NSHostingView(rootView: CountdownOrganizer(tool: tool, edit: { _ in }, done: {})
+                .padding(20).background(Color(nsColor: .windowBackgroundColor)))),
             ("countdown", tool.settingsView()),
             ("countdown-month", NSHostingView(rootView: CountdownBoard(tool: tool, selected: month))),
             ("countdown-settings", NSHostingView(rootView: CountdownBoard(tool: tool, editing: Countdown(date: tool.today)))),
@@ -54,6 +56,10 @@ import SwiftUI
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/\(name).png"))
         }
+        let pinned = tool.list.pinned!
+        tool.change { $0.move(pinned.id, step: -1) }
+        let reordered = CountdownTool(defaults: defaults)
+        precondition(reordered.list.items.first == pinned && reordered.list.pinned == pinned)
         if CommandLine.arguments.contains("--live") {
             NSApp.setActivationPolicy(.accessory)
             NSApp.finishLaunching()

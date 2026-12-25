@@ -78,6 +78,27 @@ struct CountdownList: Codable {
         else if pinnedID == item.id { pinnedID = nil }
     }
 
+    enum Order { case nearest, date, name }
+
+    mutating func sort(by order: Order, today: Date) {
+        if order == .name {
+            items.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            return
+        }
+        // Resolve recurring dates once per item and keep ties in the user's order.
+        items = items.map { item -> (Countdown, Int) in
+            guard let target = item.target(from: today) else { return (item, Int.max) }
+            let days = Countdown.days(to: target, from: today)
+            return (item, order == .nearest ? abs(days) : days)
+        }.sorted { $0.1 < $1.1 }.map { $0.0 }
+    }
+
+    mutating func move(_ id: UUID, step: Int) {
+        guard let index = items.firstIndex(where: { $0.id == id }),
+              items.indices.contains(index + step) else { return }
+        items.insert(items.remove(at: index), at: index + step)
+    }
+
     mutating func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
         if pinnedID == id { pinnedID = nil }
