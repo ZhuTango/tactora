@@ -230,7 +230,9 @@ private struct CountdownEditor: View {
     @State var draft: Countdown
     let done: () -> Void
     @State private var pinned = false
+    @State private var initialized = false
     @State private var confirming = false
+    @State private var picking = false
     @FocusState private var focused: Bool
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -272,6 +274,18 @@ private struct CountdownEditor: View {
     var body: some View {
         let existing = tool.list.items.contains { $0.id == draft.id }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if picking {
+            CountdownDatePicker(date: draft.date, lunar: draft.lunar, today: tool.today, cancel: { picking = false }) { date, lunar in
+                draft.date = date
+                draft.lunar = lunar
+                picking = false
+            }
+        } else {
+            form(existing: existing, name: name)
+        }
+    }
+
+    private func form(existing: Bool, name: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(existing ? tr("编辑日期", "Edit date") : tr("添加日期", "Add date")).font(.title2.bold())
             preview(name)
@@ -297,12 +311,17 @@ private struct CountdownEditor: View {
                 }
                 Divider()
                 field(tr("日期", "Date")) {
-                    if draft.lunar { lunarPicker.labelsHidden() }
-                    else {
-                        DatePicker(tr("日期", "Date"), selection: $draft.date, in: dateRange, displayedComponents: .date)
-                            .labelsHidden().environment(\.calendar, Countdown.solar)
-                        Button(tr("今天", "Today")) { draft.date = tool.today }.buttonStyle(.link)
-                    }
+                    Button { focused = false; picking = true } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "calendar").foregroundStyle(Color.accentColor)
+                            Text(draft.date.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale)))
+                            Text(LunarDate(draft.date).fullLabel).foregroundStyle(.secondary)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                        }.padding(.horizontal, 10).frame(height: 32)
+                        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(tr("选择日期", "Choose date"))
                 }
                 Divider()
                 HStack {
@@ -337,6 +356,8 @@ private struct CountdownEditor: View {
                 }.buttonStyle(.borderedProminent).disabled(name.isEmpty).keyboardShortcut(.defaultAction)
             }
         }.frame(maxWidth: 580).onAppear {
+            guard !initialized else { return }
+            initialized = true
             pinned = tool.list.pinnedID == draft.id
             focused = true
         }
@@ -350,41 +371,193 @@ private struct CountdownEditor: View {
         }
     }
 
-    private var dateRange: ClosedRange<Date> {
-        let cal = Countdown.solar
-        let first = cal.date(from: DateComponents(year: 1900, month: 1, day: 1))!
-        let last = cal.date(from: DateComponents(year: 2100, month: 12, day: 31))!
-        return min(first, draft.date)...max(last, draft.date)
+}
+
+@MainActor
+struct CountdownDatePicker: View {
+    enum Page { case days, years, months }
+    let original: Date
+    let today: Date
+    let cancel: () -> Void
+    let choose: (Date, Bool) -> Void
+    @State private var cursor: Date
+    @State private var lunar: Bool
+    @State private var page: Page
+    @State private var hover: Date?
+    @FocusState private var gridFocused: Bool
+    private var cal: Calendar { lunar ? Countdown.chinese : Countdown.solar }
+
+    init(date: Date, lunar: Bool, today: Date, page: Page = .days, cancel: @escaping () -> Void, choose: @escaping (Date, Bool) -> Void) {
+        original = date
+        self.today = today
+        self.cancel = cancel
+        self.choose = choose
+        _cursor = State(initialValue: date)
+        _lunar = State(initialValue: lunar)
+        _page = State(initialValue: page)
     }
 
-    private var lunarPicker: some View {
-        let cal = Countdown.chinese
-        let date = draft.date
-        let year = Countdown.solar.component(.year, from: cal.dateInterval(of: .year, for: date)!.start)
-        let months = Countdown.months(in: year)
-        let month = cal.dateInterval(of: .month, for: date)!.start
-        let day = cal.component(.day, from: date)
-        func choose(_ start: Date, _ number: Int) {
-            let count = cal.range(of: .day, in: .month, for: start)!.count
-            draft.date = cal.date(byAdding: .day, value: min(count, number) - 1, to: start)!
-        }
-        return HStack {
-            Picker(tr("年", "Year"), selection: Binding(get: { year }, set: { newYear in
-                let options = Countdown.months(in: newYear)
-                let same = options.filter { cal.component(.month, from: $0) == cal.component(.month, from: date) }
-                choose(same.first { LunarDate($0).isLeapMonth == LunarDate(date).isLeapMonth } ?? same[0], day)
-            })) {
-                ForEach(min(1900, year)...max(2100, year), id: \.self) { Text(String($0)).tag($0) }
-            }
-            Picker(tr("月", "Month"), selection: Binding(get: { month }, set: { choose($0, day) })) {
-                ForEach(months, id: \.self) { Text(LunarDate($0).monthName).tag($0) }
-            }
-            Picker(tr("日", "Day"), selection: Binding(get: { day }, set: { choose(month, $0) })) {
-                ForEach(Array(cal.range(of: .day, in: .month, for: month)!), id: \.self) { number in
-                    Text(LunarDate(cal.date(byAdding: .day, value: number - 1, to: month)!).dayName).tag(number)
+    private func monthName(_ day: Date) -> String {
+        lunar ? LunarDate(day).monthName : day.formatted(.dateTime.month(.wide).locale(countdownLocale))
+    }
+
+    private func yearName(_ year: Int) -> String { String(year) + tr("年", "") }
+
+    var body: some View {
+        let model = CountdownMonth(cursor, lunar: lunar)
+        let base = 1900 + max(0, model.year - 1900) / 20 * 20
+        VStack(spacing: 10) {
+            HStack {
+                Button(action: cancel) {
+                    Label(tr("返回", "Back"), systemImage: "chevron.left")
+                }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                Spacer()
+                Picker(tr("历法", "Calendar"), selection: $lunar) {
+                    Text(tr("公历", "Gregorian")).tag(false)
+                    Text(tr("农历", "Lunar")).tag(true)
+                }.labelsHidden().pickerStyle(.segmented)
+                .onChange(of: lunar) { _ in page = .days }
+                Spacer()
+                Button(tr("今天", "Today")) { choose(today, lunar) }
+            }.frame(height: 30)
+            Divider()
+            HStack(spacing: 10) {
+                if page == .years {
+                    Text(String(base) + " – " + String(min(base + 19, 2100))).font(.title3.bold())
+                } else {
+                    jump(yearName(model.year), to: .years)
+                    jump(monthName(cursor), to: .months)
                 }
-            }
+                Spacer()
+                arrow(-1, model: model, base: base)
+                arrow(1, model: model, base: base)
+            }.frame(height: 30)
+            Group {
+                switch page {
+                case .days: days(model)
+                case .years:
+                    choices(Array(base...min(2100, base + 19)), columns: 5) { year in
+                        jumpCell(String(year), selected: year == model.year) {
+                            cursor = model.months(year)[0]
+                            page = .months
+                        }
+                    }
+                case .months:
+                    choices(model.months(model.year), columns: 4) { month in
+                        jumpCell(monthName(month), selected: month == model.start) {
+                            cursor = month
+                            page = .days
+                        }
+                    }
+                }
+            }.frame(maxHeight: .infinity, alignment: .top)
+            Divider()
+            HStack {
+                Text(page == .days ? tr("日期", "Date") : tr("已选", "Selected")).foregroundStyle(.secondary)
+                Text(label(page == .days ? cursor : original)).fontWeight(.medium)
+                Spacer()
+                if page != .days {
+                    Button(tr("返回月历", "Show days")) { page = .days }
+                } else {
+                    Button(tr("选中此日", "Select date")) { choose(cursor, lunar) }.keyboardShortcut(.defaultAction)
+                }
+            }.frame(height: 26)
+        }.frame(maxWidth: 580, maxHeight: 424)
+        .environment(\.locale, countdownLocale)
+    }
+
+    private func label(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale)) + "  ·  " + LunarDate(date).fullLabel
+    }
+
+    private func jump(_ text: String, to target: Page) -> some View {
+        Button { page = page == target ? .days : target } label: {
+            HStack(spacing: 5) {
+                Text(text).font(.title3.bold())
+                Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
+            }.frame(height: 30).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func arrow(_ step: Int, model: CountdownMonth, base: Int) -> some View {
+        let next: Date
+        let valid: Bool
+        let title: String
+        if page == .days {
+            next = model.adjacent(step)
+            valid = (1900...2100).contains(Countdown.solar.component(.year, from: cal.dateInterval(of: .year, for: next)!.start))
+            title = step < 0 ? tr("上个月", "Previous month") : tr("下个月", "Next month")
+        } else {
+            let year = page == .years ? base + step * 20 : model.year + step
+            valid = (1900...2100).contains(year)
+            next = valid ? model.months(year)[0] : cursor
+            title = page == .years ? (step < 0 ? tr("前20年", "Previous 20 years") : tr("后20年", "Next 20 years"))
+                : (step < 0 ? tr("上一年", "Previous year") : tr("下一年", "Next year"))
         }
+        return Button { cursor = cal.dateInterval(of: .month, for: next)!.start } label: {
+            Image(systemName: step < 0 ? "chevron.left" : "chevron.right").frame(width: 25, height: 21)
+        }.disabled(!valid).accessibilityLabel(title).help(title)
+    }
+
+    private func choices<T: Hashable, Cell: View>(_ values: [T], columns: Int, @ViewBuilder cell: @escaping (T) -> Cell) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 8) {
+            ForEach(values, id: \.self, content: cell)
+        }.padding(.top, 8)
+    }
+
+    private func jumpCell(_ text: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text).font(.body.weight(.medium)).frame(maxWidth: .infinity).frame(height: 50)
+                .foregroundStyle(selected ? Color.white : .primary)
+                .background(selected ? Color.accentColor : .primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain)
+    }
+
+    private func days(_ model: CountdownMonth) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 3) {
+            ForEach(tr("一 二 三 四 五 六 日", "Mon Tue Wed Thu Fri Sat Sun").split(separator: " "), id: \.self) {
+                Text(String($0)).font(.caption.weight(.medium)).foregroundStyle(.secondary).frame(height: 17)
+            }
+            ForEach(model.days, id: \.self) { day in
+                if model.contains(day) {
+                    dayCell(day)
+                } else { Color.clear.frame(height: 39) }
+            }
+        }.focusable().focused($gridFocused).onAppear { gridFocused = true }
+        .onMoveCommand { direction in
+            let step: Int
+            switch direction {
+            case .up: step = -7
+            case .down: step = 7
+            case .left: step = -1
+            case .right: step = 1
+            default: return
+            }
+            if let next = cal.date(byAdding: .day, value: step, to: cursor),
+               (1900...2100).contains(CountdownMonth(next, lunar: lunar).year) { cursor = next }
+        }
+    }
+
+    private func dayCell(_ date: Date) -> some View {
+        let selected = cal.isDate(cursor, inSameDayAs: date)
+        let isToday = cal.isDate(today, inSameDayAs: date)
+        let solar = String(Countdown.solar.component(.day, from: date))
+        let other = LunarDate(date)
+        let secondary = lunar ? date.formatted(.dateTime.month(.defaultDigits).day().locale(countdownLocale)) : other.shortLabel
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        return Button { choose(date, lunar) } label: {
+            VStack(spacing: 1) {
+                Text(lunar ? other.dayName : solar).font(.system(size: 14, weight: .semibold, design: .rounded))
+                Text(secondary).font(.system(size: 10)).foregroundStyle(selected ? Color.white : .secondary)
+            }.frame(maxWidth: .infinity).frame(height: 39)
+            .foregroundStyle(selected ? Color.white : .primary)
+            .background(selected ? Color.accentColor : hover == date ? Color.accentColor.opacity(0.18) : .clear, in: shape)
+            .overlay(shape.strokeBorder(isToday && !selected ? Color.accentColor : .clear, lineWidth: 1.5))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        .onHover { inside in hover = inside ? date : nil }
+        .accessibilityLabel((isToday ? tr("今天 ", "Today ") : "") + label(date))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

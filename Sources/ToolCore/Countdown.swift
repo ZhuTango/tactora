@@ -83,3 +83,40 @@ struct CountdownList: Codable {
         if pinnedID == id { pinnedID = nil }
     }
 }
+
+/// Months are represented by their first civil day, so leap months have distinct identities.
+struct CountdownMonth {
+    let calendar: Calendar
+    let start: Date
+    let year: Int
+    let days: [Date]
+    private let end: Date
+    let lunar: Bool
+
+    init(_ date: Date, lunar: Bool) {
+        let cal = lunar ? Countdown.chinese : Countdown.solar
+        let interval = cal.dateInterval(of: .month, for: date)!
+        let month = interval.start
+        end = interval.end
+        let offset = (cal.component(.weekday, from: month) + 5) % 7
+        self.lunar = lunar
+        calendar = cal
+        start = month
+        year = Countdown.solar.component(.year, from: cal.dateInterval(of: .year, for: month)!.start)
+        days = (0..<42).map { cal.date(byAdding: .day, value: $0 - offset, to: month)! }
+    }
+
+    func contains(_ date: Date) -> Bool {
+        date >= start && date < end
+    }
+
+    func months(_ year: Int) -> [Date] {
+        if lunar { return Countdown.months(in: year) }
+        return (1...12).map { calendar.date(from: DateComponents(year: year, month: $0, day: 1))! }
+    }
+
+    func adjacent(_ delta: Int) -> Date {
+        if delta < 0 { return calendar.date(byAdding: .day, value: -1, to: start)! }
+        return end
+    }
+}

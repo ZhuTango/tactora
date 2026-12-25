@@ -21,6 +21,17 @@ import Foundation
         precondition(spring.target(from: date(2027, 2, 7)) == date(2028, 1, 26))
         let leap = date(2025, 7, 25)
         precondition(Countdown.months(in: 2025).count == 13 && Countdown.months(in: 2025).contains(leap))
+        let june = CountdownMonth(leap, lunar: true)
+        precondition(june.start == leap && june.months(2025)[6] == leap)
+        precondition(!june.contains(date(2025, 7, 24)))
+        precondition(june.days.filter(june.contains).count == 29)
+        precondition(june.adjacent(-1) == date(2025, 7, 24))
+        precondition(june.adjacent(1) == date(2025, 8, 23))
+        let may = CountdownMonth(date(2027, 5, 15), lunar: false)
+        precondition(may.days[35] == date(2027, 5, 31))
+        precondition(may.days.filter(may.contains).count == 31)
+        precondition(CountdownMonth(today, lunar: false).adjacent(1) == date(2027, 1, 1))
+        precondition(CountdownMonth(date(2027, 2, 5), lunar: true).year == 2026)
         var birthday = Countdown(date: leap)
         birthday.lunar = true
         birthday.mode = .yearly

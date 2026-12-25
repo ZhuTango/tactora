@@ -28,7 +28,16 @@ import SwiftUI
         let restored = CountdownTool(defaults: defaults)
         precondition(restored.list.pinned?.name == "春节")
         let month = cal.date(from: DateComponents(year: 2027, month: 2, day: 6))!
+        func picker(_ date: Date, _ lunar: Bool, _ page: CountdownDatePicker.Page = .days) -> NSView {
+            NSHostingView(rootView: CountdownDatePicker(date: date, lunar: lunar, today: tool.today, page: page, cancel: {}, choose: { _, _ in })
+                .padding(20).background(Color(nsColor: .windowBackgroundColor)))
+        }
+        let leap = cal.date(from: DateComponents(year: 2025, month: 7, day: 25))!
         for (name, view) in [
+            ("countdown-solar", picker(cal.date(from: DateComponents(year: 2027, month: 5, day: 21))!, false)),
+            ("countdown-lunar", picker(leap, true)),
+            ("countdown-years", picker(month, false, .years)),
+            ("countdown-months", picker(leap, true, .months)),
             ("countdown", tool.settingsView()),
             ("countdown-month", NSHostingView(rootView: CountdownBoard(tool: tool, selected: month))),
             ("countdown-settings", NSHostingView(rootView: CountdownBoard(tool: tool, editing: Countdown(date: tool.today)))),
@@ -37,7 +46,7 @@ import SwiftUI
         ] {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: name == "countdown-settings" ? 788 : 544, height: name == "countdown-settings" ? 590 : 464), styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = view
-            window.appearance = NSAppearance(named: name == "countdown-light" ? .aqua : .darkAqua)
+            window.appearance = NSAppearance(named: ["countdown-light", "countdown-months"].contains(name) ? .aqua : .darkAqua)
             view.layoutSubtreeIfNeeded()
             let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
             view.cacheDisplay(in: view.bounds, to: bitmap)
