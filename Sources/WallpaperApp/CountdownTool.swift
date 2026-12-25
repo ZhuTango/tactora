@@ -130,7 +130,6 @@ struct CountdownBoard: View {
     @ObservedObject var tool: CountdownTool
     @State private var editing: Countdown?
     @State private var selected: Date?
-    @State private var organizing = false
     @State private var frames: [UUID: CGRect] = [:]
     @GestureState private var drag: DragGesture.Value?
     private var cal: Calendar { Countdown.solar }
@@ -145,25 +144,21 @@ struct CountdownBoard: View {
         Group {
             if let editing {
                 CountdownEditor(tool: tool, draft: editing) { self.editing = nil }
-            } else if organizing {
-                CountdownOrganizer(tool: tool, edit: { editing = $0 }, done: {
-                    organizing = false
-                    selected = nil
-                })
             } else {
                 VStack(spacing: 16) {
                     HStack(spacing: 12) {
                         Text(tr("倒计时与纪念日", "Countdowns")).font(.title2.bold())
+                            .help(tr("右键快速排序", "Right-click to sort"))
+                            .contextMenu {
+                                Button(tr("最近的日期优先", "Nearest first")) { tool.change { $0.sort(by: .nearest, today: tool.today) } }
+                                Button(tr("日期从早到晚", "Earliest first")) { tool.change { $0.sort(by: .date, today: tool.today) } }
+                                Button(tr("按名称", "By name")) { tool.change { $0.sort(by: .name, today: tool.today) } }
+                            }
                         Spacer()
                         Picker("", selection: Binding(get: { selected != nil }, set: { selected = $0 ? tool.today : nil })) {
                             Text(tr("全部", "All")).tag(false)
                             Text(tr("月历", "Month")).tag(true)
                         }.labelsHidden().pickerStyle(.segmented).frame(width: 132)
-                        if !tool.list.items.isEmpty {
-                            Button { organizing = true } label: {
-                                Label(tr("编辑排序", "Organize"), systemImage: "arrow.up.arrow.down")
-                            }.help(tr("编辑与排序", "Edit & reorder"))
-                        }
                         Button { editing = Countdown(date: selected ?? tool.today) } label: {
                             Label(tr("添加", "Add"), systemImage: "plus")
                         }.buttonStyle(.borderedProminent)
@@ -229,6 +224,8 @@ struct CountdownBoard: View {
                 }.help(tr("在月历中查看", "Show in month")).accessibilityLabel(tr("在月历中查看", "Show in month"))
             }.padding(12)
         }.buttonStyle(.plain)
+        .accessibilityAction(named: Text(tr("前移", "Move earlier"))) { tool.change { $0.move(item.id, step: -1) } }
+        .accessibilityAction(named: Text(tr("后移", "Move later"))) { tool.change { $0.move(item.id, step: 1) } }
     }
 
     private func grid(columns: Int, height: CGFloat, scroll: Bool) -> some View {
@@ -308,80 +305,6 @@ struct CountdownBoard: View {
             }
             Spacer(minLength: 0)
         }
-    }
-}
-
-@MainActor
-struct CountdownOrganizer: View {
-    @ObservedObject var tool: CountdownTool
-    let edit: (Countdown) -> Void
-    let done: () -> Void
-
-    var body: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Text(tr("编辑与排序", "Edit & reorder")).font(.title2.bold())
-                Spacer()
-                Menu {
-                    Button(tr("最近的日期优先", "Nearest first")) { sort(.nearest) }
-                    Button(tr("日期从早到晚", "Earliest first")) { sort(.date) }
-                    Button(tr("按名称", "By name")) { sort(.name) }
-                } label: {
-                    Label(tr("快速排序", "Sort by"), systemImage: "arrow.up.arrow.down")
-                }.fixedSize()
-                Button(tr("完成", "Done"), action: done).buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
-            }
-            List {
-                ForEach(tool.list.items) { item in
-                    row(item).listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
-                }.onMove { offsets, target in
-                    tool.change { $0.items.move(fromOffsets: offsets, toOffset: target) }
-                }
-            }.listStyle(.plain).scrollContentBackground(.hidden)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            HStack {
-                Image(systemName: "line.3.horizontal").accessibilityHidden(true)
-                Text(tr("拖动行或使用箭头调整顺序，自动保存", "Drag rows or use arrows to reorder. Changes save automatically."))
-                Spacer()
-            }.font(.callout).foregroundStyle(.secondary)
-        }
-    }
-
-    private func sort(_ order: CountdownList.Order) {
-        tool.change { $0.sort(by: order, today: tool.today) }
-    }
-
-    private func row(_ item: Countdown) -> some View {
-        let target = item.target(from: tool.today) ?? item.date
-        return HStack(spacing: 10) {
-            Image(systemName: "line.3.horizontal").foregroundStyle(.secondary).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(item.name).font(.headline).lineLimit(1)
-                    if tool.list.pinnedID == item.id {
-                        Image(systemName: "pin.fill").foregroundStyle(.tint).accessibilityLabel(tr("已固定", "Pinned"))
-                    }
-                }
-                Text(target.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale))
-                     + (item.lunar ? " · " + LunarDate(target).fullLabel : ""))
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            Button(tr("编辑", "Edit")) { edit(item) }.buttonStyle(.bordered)
-            moveButton(item, step: -1)
-            moveButton(item, step: 1)
-        }.frame(height: 50).contentShape(Rectangle())
-    }
-
-    private func moveButton(_ item: Countdown, step: Int) -> some View {
-        let up = step < 0
-        let title = up ? tr("上移", "Move up") : tr("下移", "Move down")
-        return Button { tool.change { $0.move(item.id, step: step) } } label: {
-            Image(systemName: up ? "arrow.up" : "arrow.down").frame(width: 25, height: 22)
-        }.buttonStyle(.bordered)
-        .disabled(item.id == (up ? tool.list.items.first?.id : tool.list.items.last?.id))
-        .help(title).accessibilityLabel(title + " " + item.name)
     }
 }
 

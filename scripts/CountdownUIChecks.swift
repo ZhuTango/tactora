@@ -44,8 +44,6 @@ import SwiftUI
             ("countdown-lunar", picker(leap, true)),
             ("countdown-years", picker(month, false, .years)),
             ("countdown-months", picker(leap, true, .months)),
-            ("countdown-sort", NSHostingView(rootView: CountdownOrganizer(tool: tool, edit: { _ in }, done: {})
-                .padding(20).background(Color(nsColor: .windowBackgroundColor)))),
             ("countdown", tool.settingsView()),
             ("countdown-month", NSHostingView(rootView: CountdownBoard(tool: tool, selected: month))),
             ("countdown-settings", NSHostingView(rootView: CountdownBoard(tool: tool, editing: Countdown(date: tool.today)))),
