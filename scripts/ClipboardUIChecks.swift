@@ -727,11 +727,12 @@ struct Preview {
         let awakeManager = KeepAwake(defaults: switcherDefaults)
         let ocrManager = OCRManager(store: store, defaults: switcherDefaults)
         let textShortcut = TextToolsShortcut(defaults: switcherDefaults)
-        unified.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: switcher, windowManager: windowManager, keepAwake: awakeManager, ocr: ocrManager, textShortcut: textShortcut, keyboard: KeyboardManager(defaults: switcherDefaults), calendar: CalendarTool(defaults: switcherDefaults), fans: FanControlManager(defaults: switcherDefaults, serviceEnabled: { false }))
+        let countdownView = CountdownTool(defaults: switcherDefaults).settingsView()
+        unified.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: switcher, windowManager: windowManager, keepAwake: awakeManager, ocr: ocrManager, textShortcut: textShortcut, keyboard: KeyboardManager(defaults: switcherDefaults), calendar: CalendarTool(defaults: switcherDefaults), fans: FanControlManager(defaults: switcherDefaults, serviceEnabled: { false }), countdownView: countdownView)
         unified.present()
         let unifiedView = unified.window!.contentView!
         let tabs = allViews(unifiedView).compactMap { $0 as? NSTabView }.first!
-        precondition(tabs.numberOfTabViewItems == 11)
+        precondition(tabs.numberOfTabViewItems == 12)
         precondition(ToolFeature.allCases.allSatisfy { $0.isEnabled(in: switcherDefaults) == ($0 != .fans) })
         var featureChanges = 0
         unified.onFeatureChange = { feature, enabled in
@@ -763,7 +764,7 @@ struct Preview {
         unified.selectSection("apps")
         precondition(tabs.selectedTabViewItem?.identifier as? String == "general")
         for button in featureButtons { button.state = button.state == .on ? .off : .on; button.sendAction(button.action!, to: button.target) }
-        precondition(tabs.numberOfTabViewItems == 11 && featureChanges == ToolFeature.allCases.count * 2)
+        precondition(tabs.numberOfTabViewItems == 12 && featureChanges == ToolFeature.allCases.count * 2)
         print("PASS: legacy tools default on, fan control defaults off and remains reachable for setup")
         func settingsSnapshot(_ name: String) throws {
             unifiedView.layoutSubtreeIfNeeded(); unifiedView.displayIfNeeded()
@@ -771,6 +772,8 @@ struct Preview {
             unifiedView.cacheDisplay(in: unifiedView.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/" + name + ".png"))
         }
+        unified.selectSection("countdown")
+        precondition(tabs.selectedTabViewItem?.view === countdownView)
         unified.selectSection("text")
         precondition(tabs.selectedTabViewItem?.view is TextToolsSettingsView)
         let textRecorder = allViews(tabs.selectedTabViewItem!.view!).compactMap { $0 as? SwitcherShortcutRecorder }.first!

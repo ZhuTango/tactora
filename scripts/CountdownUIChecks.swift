@@ -1,0 +1,76 @@
+import AppKit
+import SwiftUI
+
+@main struct CountdownUIChecks {
+    @MainActor static func main() throws {
+        _ = NSApplication.shared
+        let key = "countdown.tests.\(UUID())"
+        let defaults = UserDefaults(suiteName: key)!
+        defer { defaults.removePersistentDomain(forName: key) }
+        ToolFeature.calendar.setEnabled(false, in: defaults)
+        let tool = CountdownTool(defaults: defaults)
+        tool.refresh()
+        precondition(!tool.button.isHidden && tool.button.image != nil)
+        let cal = Countdown.solar
+        for (title, year, month, day, mode, lunar) in [
+            ("元旦", 2027, 1, 1, Countdown.Mode.yearly, false),
+            ("春节", 2026, 2, 17, .yearly, true),
+            ("结婚纪念日", 2020, 9, 14, .since, false),
+            ("十五生日", 2024, 12, 15, .yearly, false)
+        ] {
+            var item = Countdown(date: cal.date(from: DateComponents(year: year, month: month, day: day))!)
+            item.name = title
+            item.mode = mode
+            item.lunar = lunar
+            tool.change { $0.save(item, pinned: lunar) }
+        }
+        precondition(tool.button.attributedTitle.string.hasPrefix("春节 "))
+        let restored = CountdownTool(defaults: defaults)
+        precondition(restored.list.pinned?.name == "春节")
+        let month = cal.date(from: DateComponents(year: 2027, month: 2, day: 6))!
+        for (name, view) in [
+            ("countdown", tool.settingsView()),
+            ("countdown-month", NSHostingView(rootView: CountdownBoard(tool: tool, selected: month))),
+            ("countdown-editor", NSHostingView(rootView: CountdownBoard(tool: tool, editing: tool.list.pinned)))
+        ] {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 544, height: 464), styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = view
+            window.appearance = NSAppearance(named: .darkAqua)
+            view.layoutSubtreeIfNeeded()
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/\(name).png"))
+        }
+        if CommandLine.arguments.contains("--live") {
+            NSApp.setActivationPolicy(.accessory)
+            NSApp.finishLaunching()
+            func pumpEvents() {
+                let deadline = Date().addingTimeInterval(0.7)
+                while Date() < deadline {
+                    if let event = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) {
+                        NSApp.sendEvent(event)
+                    }
+                }
+            }
+            let strip = StatusStrip(segments: [tool.button])
+            defer { strip.remove() }
+            pumpEvents()
+            tool.button.click()
+            precondition(tool.button.expanded, "Failed to open, visible = \(strip.item.isVisible), frame = \(tool.button.frame)")
+            pumpEvents()
+            precondition(tool.button.expanded)
+            tool.change { $0.pinnedID = nil }
+            tool.close()
+            pumpEvents()
+            precondition(!tool.button.expanded && strip.item.length == 28, "Expanded \(tool.button.expanded) length \(strip.item.length)")
+            tool.change { $0.pinnedID = restored.list.pinnedID }
+            print("PASS: live status popover open, unpin and resize on close")
+        }
+        tool.change { $0.remove($0.pinnedID!) }
+        precondition(tool.button.image != nil)
+        ToolFeature.countdown.setEnabled(false, in: defaults)
+        tool.refresh()
+        precondition(tool.button.isHidden && tool.list.items.count == 3)
+        print("PASS: independent menu button, settings view, pin restore and disable")
+    }
+}

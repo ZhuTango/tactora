@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let fanButton = StatusSegment()
     private let proxyButton = StatusSegment()
     private var segments: [StatusSegment] {
-        [mainButton, calendarTool.statusButton, fanButton, activityWindow.statusButton, proxyButton]
+        [mainButton, calendarTool.statusButton, countdownTool.button, fanButton, activityWindow.statusButton, proxyButton]
     }
 
     @objc private func clickStatus() {
@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
         let x = NSEvent.mouseLocation.x - bounds.midX + statusStrip.item.length / 2
         let segment = segments.first { !$0.isHidden && x < $0.frame.maxX } ?? mainButton
+        if segment !== countdownTool.button { countdownTool.close() }
         if segment !== calendarTool.statusButton { calendarTool.closeCalendar() }
         if segment !== activityWindow.statusButton { activityWindow.closeQuickPanel() }
         if segment !== proxyButton { proxyStatus?.closePanel() }
@@ -50,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var upgrade: (transaction: UpdateTransaction, plan: UpdatePlan)?
     private let permissions = UpgradePermissions()
     private let keyboardManager = KeyboardManager()
+    private let countdownTool = CountdownTool()
     private let calendarTool = CalendarTool()
     private let activityWindow = ActivityWindow()
     private let proxy = ProxyModel()
@@ -123,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateFanMenuReading()
         calendarTool.onSettings = { [weak self] in self?.showClipboardSettings(); self?.clipboardSettings?.selectSection("calendar") }
         calendarTool.refresh()
+        countdownTool.refresh()
         lidDisplaySleep.refresh()
         clipboard = ClipboardStore()
         clipboard.onChange = { [weak self] in self?.clipboardWindow?.refresh(); self?.clipboardSettings?.refresh(); self?.updateMenu() }
@@ -978,7 +981,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showClipboardSettings() {
         if clipboardSettings == nil {
             let settings = ClipboardSettingsWindow(store: clipboard)
-            settings.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: appSwitcher, windowManager: windowManager, keepAwake: keepAwake, ocr: ocr, textShortcut: textShortcut, keyboard: keyboardManager, calendar: calendarTool, fans: fanControl, quickActionsView: QuickActionsSettingsView(manager: quickShortcut, monitor: monitorShortcut), screenshotView: ScreenshotSettingsView(manager: screenshots), inputMethodView: IMESettingsView.hosted())
+            settings.configureUnified(backgroundMenu: backgroundMenu, appSwitcher: appSwitcher, windowManager: windowManager, keepAwake: keepAwake, ocr: ocr, textShortcut: textShortcut, keyboard: keyboardManager, calendar: calendarTool, fans: fanControl, quickActionsView: QuickActionsSettingsView(manager: quickShortcut, monitor: monitorShortcut), screenshotView: ScreenshotSettingsView(manager: screenshots), inputMethodView: IMESettingsView.hosted(), countdownView: countdownTool.settingsView())
             settings.onLidSleepChange = { [weak self] in self?.lidDisplaySleep.refresh() }
             settings.onFeatureChange = { [weak self] feature, enabled in self?.applyFeature(feature, enabled: enabled) }
             settings.onLanguageChange = { [weak self] in
@@ -992,6 +995,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.proxyWindow = nil
                 self.proxyStatus?.languageChanged()
                 self.calendarTool.refresh()
+                self.countdownTool.refresh()
                 self.updateMenu()
                 self.showSettings()
             }
@@ -1020,6 +1024,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             screenshots.refreshEnabled()
         case .fans:
             fanControl.setEnabled(enabled)
+        case .countdown:
+            countdownTool.refresh()
         case .calendar:
             calendarTool.refresh()
         case .keyboard:
@@ -1071,6 +1077,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTask?.cancel()
         windowManager.setEnabled(false)
         keyboardManager.stop()
+        countdownTool.stop()
         calendarTool.stop()
         fanControl.stop()
         screenshots.stop()

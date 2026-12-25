@@ -1,0 +1,45 @@
+import Foundation
+
+@main struct CountdownChecks {
+    static func main() throws {
+        func date(_ y: Int, _ m: Int, _ d: Int) -> Date {
+            Countdown.solar.date(from: DateComponents(year: y, month: m, day: d))!
+        }
+        let today = date(2026, 12, 24)
+        precondition(Countdown.days(to: date(2026, 3, 9), from: date(2026, 3, 8)) == 1)
+        precondition(Countdown.days(to: date(2026, 11, 2), from: date(2026, 11, 1)) == 1)
+        precondition(Countdown.days(to: today, from: today.addingTimeInterval(86399)) == 0)
+        let past = Countdown(date: date(2026, 1, 1))
+        precondition(past.target(from: today) == past.date && !past.matches(date(2027, 1, 1)))
+        var spring = Countdown(date: date(2026, 2, 17))
+        spring.mode = .yearly
+        spring.lunar = true
+        let next = date(2027, 2, 6)
+        precondition(spring.target(from: today) == next)
+        precondition(Countdown.days(to: next, from: today) == 44)
+        precondition(spring.target(from: next.addingTimeInterval(3600)) == next)
+        precondition(spring.target(from: date(2027, 2, 7)) == date(2028, 1, 26))
+        let leap = date(2025, 7, 25)
+        precondition(Countdown.months(in: 2025).count == 13 && Countdown.months(in: 2025).contains(leap))
+        var birthday = Countdown(date: leap)
+        birthday.lunar = true
+        birthday.mode = .yearly
+        precondition(!birthday.matches(date(2026, 7, 14)))
+        let future = birthday.target(from: today)!
+        precondition(LunarDate(future).fullLabel == "闰六月初一")
+        var feb = Countdown(date: date(2024, 2, 29))
+        feb.mode = .yearly
+        precondition(feb.target(from: today) == date(2028, 2, 29))
+        feb.mode = .since
+        precondition(feb.target(from: today) == feb.date)
+        precondition(Countdown.days(to: date(2020, 9, 14), from: today) == -2292)
+        var list = CountdownList()
+        list.save(spring, pinned: true)
+        list.save(feb, pinned: true)
+        list = try JSONDecoder().decode(CountdownList.self, from: JSONEncoder().encode(list))
+        precondition(list.pinned == feb && list.items.count == 2)
+        list.remove(feb.id)
+        precondition(list.pinned == nil && list.items == [spring])
+        print("PASS: lunar years, leap months, leap days, elapsed days and pin persistence")
+    }
+}
