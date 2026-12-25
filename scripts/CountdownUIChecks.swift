@@ -29,10 +29,11 @@ import SwiftUI
         let defaults = UserDefaults(suiteName: key)!
         defer { defaults.removePersistentDomain(forName: key) }
         ToolFeature.calendar.setEnabled(false, in: defaults)
-        let tool = CountdownTool(defaults: defaults)
+        let cal = Countdown.solar
+        let morning = cal.startOfDay(for: Date())
+        let tool = CountdownTool(defaults: defaults, now: { morning })
         tool.refresh()
         precondition(!tool.button.isHidden && tool.button.image != nil)
-        let cal = Countdown.solar
         for (title, year, month, day, mode, lunar) in [
             ("元旦", 2027, 1, 1, Countdown.Mode.yearly, false),
             ("春节", 2026, 2, 17, .yearly, true),
@@ -106,6 +107,27 @@ import SwiftUI
             keyboardWindow.orderOut(nil)
             precondition(choice == cal.date(byAdding: .day, value: 1, to: month), "Arrow and Return selected \(String(describing: choice))")
             print("PASS: keyboard navigation selects the next day")
+            let sampleKey = "countdown.reminders.tests.\(UUID())"
+            let sample = UserDefaults(suiteName: sampleKey)!
+            defer { sample.removePersistentDomain(forName: sampleKey) }
+            let alerts = CountdownTool(defaults: sample, now: { morning.addingTimeInterval(12 * 3600) })
+            for offset in [5, 0, 1] {
+                var entry = Countdown(date: cal.date(byAdding: .day, value: offset, to: morning)!)
+                entry.name = "Test \(offset)"
+                alerts.change { $0.save(entry, pinned: false) }
+            }
+            alerts.refresh()
+            pumpEvents(0.15)
+            let host = NSApp.windows.compactMap { $0.contentView as? NSHostingView<CountdownNotice> }.first!
+            precondition(host.window!.isVisible && host.rootView.reminders.map(\.days) == [0, 1, 5])
+            let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/countdown-notice.png"))
+            host.rootView.dismiss()
+            alerts.refresh()
+            precondition(!NSApp.windows.contains { $0.isVisible && $0.contentView is NSHostingView<CountdownNotice> })
+            alerts.stop()
+            print("PASS: grouped reminder panel, dismiss and refresh")
             let strip = StatusStrip(segments: [tool.button])
             defer { strip.remove() }
             pumpEvents()

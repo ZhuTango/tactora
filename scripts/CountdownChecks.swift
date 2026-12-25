@@ -19,6 +19,37 @@ import Foundation
         precondition(Countdown.days(to: next, from: today) == 44)
         precondition(spring.target(from: next.addingTimeInterval(3600)) == next)
         precondition(spring.target(from: date(2027, 2, 7)) == date(2028, 1, 26))
+        func reminders(_ item: Countdown, _ day: Date, hour: Int = 9, excluding: Set<String> = []) -> [CountdownReminder] {
+            let now = Countdown.solar.date(bySettingHour: hour, minute: 0, second: 0, of: day)!
+            return CountdownReminder.due([item], at: now, excluding: excluding)
+        }
+        let legacy = try JSONDecoder().decode(Countdown.self, from: JSONEncoder().encode(spring))
+        precondition(legacy.enabledDays == [0, 1, 5])
+        precondition(reminders(legacy, date(2027, 2, 1), hour: 8).isEmpty)
+        let five = reminders(legacy, date(2027, 2, 1))
+        precondition(five.map(\.days) == [5])
+        let dismissed = Set(five.map(\.id))
+        precondition(reminders(legacy, date(2027, 2, 1), hour: 20, excluding: dismissed).isEmpty)
+        precondition(reminders(legacy, date(2027, 2, 4)).isEmpty)
+        precondition(reminders(legacy, date(2027, 2, 5), excluding: dismissed).map(\.days) == [1])
+        precondition(reminders(legacy, next, hour: 22).map(\.days) == [0])
+        precondition(reminders(legacy, date(2027, 2, 7)).isEmpty)
+        var anniversary = past
+        precondition(reminders(past, date(2026, 12, 27)).isEmpty)
+        anniversary.mode = .since
+        precondition(reminders(anniversary, date(2026, 12, 27)).map(\.days) == [5])
+        precondition(anniversary.target(from: today) == past.date)
+        anniversary.enabledDays = [0]
+        precondition(reminders(anniversary, date(2026, 12, 31)).isEmpty)
+        precondition(reminders(anniversary, date(2027, 1, 1)).map(\.days) == [0])
+        anniversary.enabledDays = []
+        let muted = try JSONDecoder().decode(Countdown.self, from: JSONEncoder().encode(anniversary))
+        precondition(reminders(muted, date(2027, 1, 1)).isEmpty)
+        var lunarSince = spring
+        lunarSince.mode = .since
+        precondition(reminders(lunarSince, next).map(\.days) == [0])
+        precondition(reminders(Countdown(date: date(2026, 3, 10)), date(2026, 3, 5)).map(\.days) == [5])
+        print("PASS: reminder offsets, local 09:00, catch-up, dismissal, lunar anniversaries and muted dates")
         let leap = date(2025, 7, 25)
         precondition(Countdown.months(in: 2025).count == 13 && Countdown.months(in: 2025).contains(leap))
         let june = CountdownMonth(leap, lunar: true)

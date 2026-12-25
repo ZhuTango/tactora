@@ -6,6 +6,13 @@ struct Countdown: Codable, Identifiable, Equatable {
     var name = ""
     var mode = Mode.once
     var lunar = false
+    // Missing in existing records. An explicit empty set disables all reminders.
+    var reminderDays: Set<Int>?
+    static let offsets = [5, 1, 0]
+    var enabledDays: Set<Int> {
+        get { reminderDays ?? Set(Self.offsets) }
+        set { reminderDays = newValue }
+    }
     // Store a civil date so travel never shifts the selected day.
     var components: DateComponents
 
@@ -63,6 +70,30 @@ struct Countdown: Codable, Identifiable, Equatable {
 
     static func days(to date: Date, from today: Date) -> Int {
         solar.dateComponents([.day], from: solar.startOfDay(for: today), to: solar.startOfDay(for: date)).day!
+    }
+}
+
+struct CountdownReminder: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let days: Int
+
+    static func due(_ items: [Countdown], at now: Date, excluding dismissed: Set<String>) -> [Self] {
+        let cal = Countdown.solar
+        guard cal.component(.hour, from: now) >= 9 else { return [] }
+        return items.compactMap { item in
+            guard !item.enabledDays.isEmpty else { return nil }
+            var event = item
+            // Days-since cards retain the original start date for display.
+            if event.mode == .since { event.mode = .yearly }
+            guard let date = event.target(from: now) else { return nil }
+            let days = Countdown.days(to: date, from: now)
+            guard Countdown.offsets.contains(days), item.enabledDays.contains(days) else { return nil }
+            let parts = cal.dateComponents([.year, .month, .day], from: date)
+            let key = "\(item.id)-\(parts.year!)-\(parts.month!)-\(parts.day!)-\(days)"
+            guard !dismissed.contains(key) else { return nil }
+            return Self(id: key, name: item.name, days: days)
+        }.sorted { $0.days < $1.days }
     }
 }
 

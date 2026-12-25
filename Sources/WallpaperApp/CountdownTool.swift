@@ -57,6 +57,37 @@ enum CountdownLayout {
 
 @MainActor private var countdownLocale: Locale { Locale(identifier: tr("zh_CN", "en_US")) }
 
+struct CountdownNotice: View {
+    let reminders: [CountdownReminder]
+    let dismiss: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Label(tr("方寸 · 日期提醒", "Tactora · Reminders"), systemImage: "bell.fill")
+                    .foregroundStyle(.secondary).font(.headline)
+                Spacer()
+                Button(tr("知道了", "Dismiss"), action: dismiss).controlSize(.small)
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(reminders) { entry in
+                        HStack {
+                            Text(entry.name).font(.body.weight(.medium)).lineLimit(1).help(entry.name)
+                            Spacer()
+                            Text(entry.days == 0 ? tr("今天", "Today") :
+                                 entry.days == 1 ? tr("明天", "Tomorrow") : tr("还有 5 天", "In 5 days"))
+                                .foregroundStyle(Color.accentColor).bold().fixedSize()
+                        }.frame(height: 30)
+                    }
+                }
+            }.frame(height: CGFloat(min(5, reminders.count)) * 30)
+        }.padding(16).frame(width: 336)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.12)))
+    }
+}
+
 @MainActor
 final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
     let button = StatusSegment()
@@ -66,8 +97,15 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
     @Published private(set) var today = Date()
     @Published private(set) var list: CountdownList
     private var observers: [Any] = []
+    private var reminderTimer: Timer?
+    private var reminderPanel: NSPanel?
+    private var showing: [CountdownReminder] = []
+    private let dismissedKey = "countdown.dismissed.v1"
 
-    init(defaults: UserDefaults = .standard) {
+    private let now: () -> Date
+
+    init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+        self.now = now
         self.defaults = defaults
         list = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(CountdownList.self, from: $0) } ?? CountdownList()
         super.init()
@@ -89,7 +127,60 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
         update()
     }
 
+    private func hideReminders() {
+        reminderPanel?.orderOut(nil)
+        reminderPanel = nil
+        showing = []
+    }
+
+    private func checkReminders() {
+        guard !observers.isEmpty else { return }
+        reminderTimer?.invalidate()
+        let calendar = Countdown.solar
+        if let next = calendar.nextDate(after: Date(), matching: DateComponents(hour: 9, minute: 0), matchingPolicy: .nextTime) {
+            let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+                Task { @MainActor in self?.update() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            reminderTimer = timer
+        }
+
+        let dismissed = Set(defaults.stringArray(forKey: dismissedKey) ?? [])
+        let due = CountdownReminder.due(list.items, at: today, excluding: dismissed)
+        guard due != showing else { return }
+        hideReminders()
+        guard !due.isEmpty, let screen = NSScreen.main else { return }
+        let content = CountdownNotice(reminders: due) { [weak self] in
+            guard let self else { return }
+            // Bound stored history, including when multiple events are added on the same day.
+            let history = self.defaults.stringArray(forKey: self.dismissedKey) ?? []
+            self.defaults.set(Array((history + due.map(\.id)).suffix(max(128, self.list.items.count * 3))),
+                              forKey: self.dismissedKey)
+            self.hideReminders()
+        }
+        let host = NSHostingView(rootView: content)
+        let frame = screen.visibleFrame
+        let size = host.fittingSize
+        let rect = NSRect(x: frame.maxX - size.width - 14, y: frame.maxY - size.height - 12,
+                          width: size.width, height: size.height)
+        let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.contentView = host
+        reminderPanel = panel
+        showing = due
+        panel.orderFrontRegardless()
+    }
+
     func stop() {
+        reminderTimer?.invalidate()
+        reminderTimer = nil
+        hideReminders()
         close()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
@@ -111,7 +202,8 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
 
     @objc private func update() {
         guard ToolFeature.countdown.isEnabled(in: defaults) else { return }
-        today = Date()
+        today = now()
+        checkReminders()
         guard let item = list.pinned, let target = item.target(from: today) else {
             button.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: nil)
             button.toolTip = tr("倒计时与纪念日", "Countdowns & anniversaries")
@@ -378,7 +470,7 @@ private struct CountdownEditor: View {
             Text(label).font(.body.weight(.medium)).frame(width: 74, alignment: .leading)
             content()
             Spacer(minLength: 0)
-        }.frame(height: 46)
+        }.frame(height: 39)
     }
 
     private func preview(_ name: String) -> some View {
@@ -403,7 +495,7 @@ private struct CountdownEditor: View {
                 }.fixedSize()
             } else { Text(tr("暂无匹配日期", "No match")) }
         }
-        .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 92)
+        .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 80)
         .background(CountdownLandscape(anniversary: draft.mode == .since))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .combine)
@@ -462,6 +554,16 @@ private struct CountdownEditor: View {
                     }.buttonStyle(.plain).help(tr("选择日期", "Choose date"))
                 }
                 Divider()
+                field(tr("提醒", "Remind")) {
+                    ForEach(Countdown.offsets, id: \.self) { days in
+                        Toggle(days == 0 ? tr("当天", "On day") : days == 1 ? tr("提前 1 天", "1 day") : tr("提前 5 天", "5 days"),
+                               isOn: Binding(get: { draft.enabledDays.contains(days) }, set: { on in
+                                   if on { draft.enabledDays.insert(days) } else { draft.enabledDays.remove(days) }
+                               })).toggleStyle(.checkbox).fixedSize()
+                    }
+                    Text("09:00").foregroundStyle(.secondary).fixedSize()
+                }.help(tr("方寸运行时按本地时间提醒，纪念日每年提醒", "Local time while Tactora runs. Anniversaries repeat yearly."))
+                Divider()
                 HStack {
                     Label(tr("固定到菜单栏", "Pin to menu bar"), systemImage: "pin")
                     Spacer()
@@ -469,7 +571,7 @@ private struct CountdownEditor: View {
                         Text(tr("将替换「\(previous.name)」", "Replaces \(previous.name)")).lineLimit(1).foregroundStyle(.secondary)
                     }
                     Toggle(tr("固定到菜单栏", "Pin to menu bar"), isOn: $pinned).labelsHidden().toggleStyle(.switch).controlSize(.small)
-                }.frame(height: 46)
+                }.frame(height: 39)
             }
             .padding(.horizontal, 16)
             .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
