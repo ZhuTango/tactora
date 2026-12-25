@@ -31,11 +31,13 @@ import SwiftUI
         for (name, view) in [
             ("countdown", tool.settingsView()),
             ("countdown-month", NSHostingView(rootView: CountdownBoard(tool: tool, selected: month))),
+            ("countdown-settings", NSHostingView(rootView: CountdownBoard(tool: tool, editing: Countdown(date: tool.today)))),
+            ("countdown-light", NSHostingView(rootView: CountdownBoard(tool: tool, editing: tool.list.items[2]))),
             ("countdown-editor", NSHostingView(rootView: CountdownBoard(tool: tool, editing: tool.list.pinned)))
         ] {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 544, height: 464), styleMask: [.titled], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: name == "countdown-settings" ? 788 : 544, height: name == "countdown-settings" ? 590 : 464), styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = view
-            window.appearance = NSAppearance(named: .darkAqua)
+            window.appearance = NSAppearance(named: name == "countdown-light" ? .aqua : .darkAqua)
             view.layoutSubtreeIfNeeded()
             let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
             view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -59,6 +61,10 @@ import SwiftUI
             precondition(tool.button.expanded, "Failed to open, visible = \(strip.item.isVisible), frame = \(tool.button.frame)")
             pumpEvents()
             precondition(tool.button.expanded)
+            let panel = NSApp.windows.first { $0.isVisible && $0.frame.height >= 464 && $0.frame.width >= 544 }
+            guard let panel, let screen = panel.screen else { fatalError("Missing countdown popover") }
+            print("Popover", panel.frame, "Visible screen", screen.visibleFrame)
+            precondition(panel.frame.maxY <= screen.visibleFrame.maxY + 14 && panel.frame.minY >= screen.frame.minY)
             tool.change { $0.pinnedID = nil }
             tool.close()
             pumpEvents()

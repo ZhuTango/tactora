@@ -79,7 +79,13 @@ final class CountdownTool: NSObject, ObservableObject, NSPopoverDelegate {
         if popover.isShown { close(); return }
         guard let host = button.host, !button.isHidden else { return }
         update()
-        popover.contentViewController = NSHostingController(rootView: CountdownBoard(tool: self).frame(width: 544, height: 464))
+        // Establish the final size before AppKit positions the popover below the menu bar.
+        let size = NSSize(width: 544, height: 464)
+        let controller = NSHostingController(rootView: CountdownBoard(tool: self).frame(width: size.width, height: size.height))
+        controller.sizingOptions = []
+        controller.preferredContentSize = size
+        popover.contentViewController = controller
+        popover.contentSize = size
         popover.show(relativeTo: button.frame, of: host, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
@@ -227,32 +233,90 @@ private struct CountdownEditor: View {
     @State private var confirming = false
     @FocusState private var focused: Bool
 
+    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            Text(label).font(.body.weight(.medium)).frame(width: 74, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
+        }.frame(height: 46)
+    }
+
+    private func preview(_ name: String) -> some View {
+        let next = draft.target(from: tool.today)
+        let day = next ?? draft.date
+        let date = day.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale))
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(name.isEmpty ? tr("新的日子", "New event") : name)
+                    .font(.system(size: 19, weight: .semibold)).lineLimit(1)
+                Text((draft.mode == .yearly ? tr("下次 ", "Next ") : "") + date + "  ·  " + LunarDate(day).fullLabel).font(.callout).lineLimit(1).minimumScaleFactor(0.85)
+            }.frame(maxWidth: 230, alignment: .leading)
+            Spacer(minLength: 0)
+            if let next {
+                let days = Countdown.days(to: next, from: tool.today)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if days != 0 { Text(days > 0 ? tr("还有", "In") : tr("已过", "Past")) }
+                    Text(days == 0 ? tr("今天", "Today") : String(abs(days)))
+                        .font(.system(size: days == 0 ? 25 : 35, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                    if days != 0 { Text(tr("天", abs(days) == 1 ? "day" : "days")) }
+                }.fixedSize()
+            } else { Text(tr("暂无匹配日期", "No match")) }
+        }
+        .foregroundStyle(.white).padding(.horizontal, 20).frame(height: 92)
+        .background(CountdownLandscape(anniversary: draft.mode == .since))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
     var body: some View {
         let existing = tool.list.items.contains { $0.id == draft.id }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Text(existing ? tr("编辑日期", "Edit date") : tr("添加日期", "Add date")).font(.title2.bold())
-            TextField(tr("名称，如春节、结婚纪念日", "Name, e.g. Anniversary"), text: $draft.name)
-                .textFieldStyle(.roundedBorder).focused($focused)
-            Picker("", selection: $draft.mode) {
-                Text(tr("倒计时", "Countdown")).tag(Countdown.Mode.once)
-                Text(tr("每年重复", "Yearly")).tag(Countdown.Mode.yearly)
-                Text(tr("纪念日", "Days since")).tag(Countdown.Mode.since)
-            }.labelsHidden().pickerStyle(.segmented)
-            Picker("", selection: $draft.lunar) {
-                Text(tr("公历", "Gregorian")).tag(false)
-                Text(tr("农历", "Lunar")).tag(true)
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 200)
-            if draft.lunar { lunarPicker }
-            else {
-                DatePicker(tr("日期", "Date"), selection: $draft.date, in: dateRange, displayedComponents: .date)
-                    .environment(\.calendar, Countdown.solar)
+            preview(name)
+            VStack(spacing: 0) {
+                field(tr("名称", "Name")) {
+                    TextField(tr("名称", "Name"), text: $draft.name, prompt: Text(tr("例如：春节、结婚纪念日", "Birthday, anniversary…")))
+                        .textFieldStyle(.roundedBorder).focused($focused)
+                }
+                Divider()
+                field(tr("类型", "Type")) {
+                    Picker(tr("类型", "Type"), selection: $draft.mode) {
+                        Text(tr("倒计时", "Countdown")).tag(Countdown.Mode.once)
+                        Text(tr("每年重复", "Yearly")).tag(Countdown.Mode.yearly)
+                        Text(tr("纪念日", "Days since")).tag(Countdown.Mode.since)
+                    }.labelsHidden().pickerStyle(.segmented).help(hint)
+                }
+                Divider()
+                field(tr("历法", "Calendar")) {
+                    Picker(tr("历法", "Calendar"), selection: $draft.lunar) {
+                        Text(tr("公历", "Gregorian")).tag(false)
+                        Text(tr("农历", "Lunar")).tag(true)
+                    }.labelsHidden().pickerStyle(.segmented)
+                }
+                Divider()
+                field(tr("日期", "Date")) {
+                    if draft.lunar { lunarPicker.labelsHidden() }
+                    else {
+                        DatePicker(tr("日期", "Date"), selection: $draft.date, in: dateRange, displayedComponents: .date)
+                            .labelsHidden().environment(\.calendar, Countdown.solar)
+                        Button(tr("今天", "Today")) { draft.date = tool.today }.buttonStyle(.link)
+                    }
+                }
+                Divider()
+                HStack {
+                    Label(tr("固定到菜单栏", "Pin to menu bar"), systemImage: "pin")
+                    Spacer()
+                    if pinned, let previous = tool.list.pinned, previous.id != draft.id {
+                        Text(tr("将替换「\(previous.name)」", "Replaces \(previous.name)")).lineLimit(1).foregroundStyle(.secondary)
+                    }
+                    Toggle(tr("固定到菜单栏", "Pin to menu bar"), isOn: $pinned).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }.frame(height: 46)
             }
-            Text(draft.date.formatted(Date.FormatStyle(date: .long, time: .omitted, locale: countdownLocale)) + " · " + LunarDate(draft.date).fullLabel)
-                .foregroundStyle(.secondary)
-            Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle(tr("固定到菜单栏（仅一项）", "Pin to menu bar (one at a time)"), isOn: $pinned)
-            Spacer(minLength: 0)
+            .padding(.horizontal, 16)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.08)))
             HStack {
                 if existing {
                     Button(tr("删除", "Delete"), role: .destructive) { confirming = true }
@@ -270,9 +334,9 @@ private struct CountdownEditor: View {
                     draft.name = name
                     tool.change { $0.save(draft, pinned: pinned) }
                     done()
-                }.disabled(name.isEmpty).keyboardShortcut(.defaultAction)
+                }.buttonStyle(.borderedProminent).disabled(name.isEmpty).keyboardShortcut(.defaultAction)
             }
-        }.frame(maxWidth: 504).onAppear {
+        }.frame(maxWidth: 580).onAppear {
             pinned = tool.list.pinnedID == draft.id
             focused = true
         }
@@ -321,5 +385,39 @@ private struct CountdownEditor: View {
                 }
             }
         }
+    }
+}
+
+// A decorative horizon keeps text on the darker sky at both edges.
+private struct CountdownLandscape: View {
+    let anniversary: Bool
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            let sky = anniversary
+                ? [Color(red: 0.32, green: 0.16, blue: 0.31), Color(red: 0.59, green: 0.29, blue: 0.35)]
+                : [Color(red: 0.10, green: 0.17, blue: 0.34), Color(red: 0.23, green: 0.34, blue: 0.59)]
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(Gradient(colors: sky), startPoint: .zero, endPoint: CGPoint(x: w * 0.5, y: h)))
+            let sun = CGPoint(x: w * 0.59, y: h * 0.57)
+            let gold = Color(red: 1, green: 0.83, blue: 0.62)
+            context.fill(Path(ellipseIn: CGRect(x: sun.x - 85, y: sun.y - 85, width: 170, height: 170)),
+                         with: .radialGradient(Gradient(colors: [gold.opacity(0.52), .clear]), center: sun, startRadius: 0, endRadius: 85))
+            context.fill(Path(ellipseIn: CGRect(x: sun.x - 14, y: sun.y - 14, width: 28, height: 28)), with: .color(gold))
+            for i in 1...23 {
+                let radius: CGFloat = i % 4 == 0 ? 1.8 : 1
+                context.fill(Path(ellipseIn: CGRect(x: CGFloat(i * 73 % 97) / 97 * w, y: CGFloat(i * 13 % 33) + 4, width: radius, height: radius)), with: .color(.white.opacity(0.52)))
+            }
+            for layer in 0...2 {
+                var ridge = Path()
+                ridge.move(to: CGPoint(x: 0, y: h))
+                for i in 0...80 {
+                    let x = CGFloat(i) / 80
+                    let wave = sin(x * 13 + CGFloat(layer) * 2) * 0.09 + cos(x * 36) * 0.035
+                    ridge.addLine(to: CGPoint(x: x * w, y: h * (0.65 + CGFloat(layer) * 0.12 + wave)))
+                }
+                ridge.addLine(to: CGPoint(x: w, y: h))
+                context.fill(ridge, with: .color(sky[0].opacity(0.44 + Double(layer) * 0.22)))
+            }
+        }.accessibilityHidden(true)
     }
 }
