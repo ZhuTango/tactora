@@ -8,6 +8,23 @@ import SwiftUI
         precondition(CountdownLayout.height(count: 8, available: 900) == 664)
         precondition(CountdownLayout.height(count: 9, available: 900) == 664)
         precondition(CountdownLayout.height(count: 8, available: 620) == 620)
+        let ids = (0..<5).map { _ in UUID() }
+        let slots = Dictionary(uniqueKeysWithValues: ids.enumerated().map { i, id in
+            (id, CGRect(x: (i % 2) * 112, y: (i / 2) * 112, width: 100, height: 100))
+        })
+        precondition(CountdownInsertion(ids: ids, source: nil, destination: ids[1]).vacancy == nil)
+        let forward = CountdownInsertion(ids: ids, source: ids[0], destination: ids[3])
+        precondition(forward.vacancy == ids[3])
+        precondition(forward.shifted == [ids[1]: ids[0], ids[2]: ids[1], ids[3]: ids[2]])
+        precondition(forward.offset(for: ids[2], frames: slots) == CGSize(width: 112, height: -112))
+        let reverse = CountdownInsertion(ids: ids, source: ids[3], destination: ids[0])
+        precondition(reverse.shifted == [ids[0]: ids[1], ids[1]: ids[2], ids[2]: ids[3]])
+        precondition(CountdownInsertion(ids: ids, source: ids[2], destination: nil).shifted.isEmpty)
+        func slot(_ x: Int, _ y: Int) -> UUID? {
+            CountdownInsertion.slot(at: CGPoint(x: x, y: y), frames: slots, last: ids[4], columns: 2)
+        }
+        precondition(slot(105, 50) == ids[0] && slot(107, 50) == ids[1])
+        precondition(slot(180, 280) == ids[4] && slot(240, 280) == nil)
         let key = "countdown.tests.\(UUID())"
         let defaults = UserDefaults(suiteName: key)!
         defer { defaults.removePersistentDomain(forName: key) }
@@ -110,6 +127,7 @@ import SwiftUI
                 }
                 mouse(.leftMouseDown, 0)
                 for i in 0...20 { mouse(.leftMouseDragged, CGFloat(i) / 20) }
+                precondition(tool.list.items == before, "Preview must not persist before mouse-up")
                 mouse(.leftMouseUp, 1)
                 pumpEvents()
                 var expected = before

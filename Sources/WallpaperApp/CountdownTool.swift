@@ -8,6 +8,38 @@ private struct CardFrames: PreferenceKey {
     }
 }
 
+/// Keys are the cards occupying each slot before the gesture. No stored data changes until release.
+struct CountdownInsertion {
+    let vacancy: UUID?
+    private(set) var shifted: [UUID: UUID] = [:]
+
+    init(ids: [UUID], source: UUID?, destination: UUID?) {
+        vacancy = source == nil ? nil : (destination ?? source)
+        guard let source, let destination, source != destination,
+              let from = ids.firstIndex(of: source), let to = ids.firstIndex(of: destination) else { return }
+        let step = from < to ? 1 : -1
+        for index in stride(from: from, to: to, by: step) {
+            shifted[ids[index + step]] = ids[index]
+        }
+    }
+
+    func offset(for id: UUID, frames: [UUID: CGRect]) -> CGSize {
+        guard let slot = shifted[id], let start = frames[id], let end = frames[slot] else { return .zero }
+        return CGSize(width: end.minX - start.minX, height: end.minY - start.minY)
+    }
+
+    static func slot(at point: CGPoint, frames: [UUID: CGRect], last: UUID, columns: Int) -> UUID? {
+        // Divide the gutters at their midpoint; the unused tail of the final row means append.
+        let half = CountdownLayout.gap / 2
+        if let match = frames.first(where: { $0.value.insetBy(dx: -half, dy: -half).contains(point) }) {
+            return match.key
+        }
+        guard let tail = frames[last], point.y >= tail.minY - half, point.y <= tail.maxY,
+              point.x > tail.maxX, point.x <= CGFloat(columns) * (tail.width + CountdownLayout.gap) - CountdownLayout.gap else { return nil }
+        return last
+    }
+}
+
 enum CountdownLayout {
     static let gap: CGFloat = 12
     static let cardHeight: CGFloat = 136
@@ -228,26 +260,42 @@ struct CountdownBoard: View {
         .accessibilityAction(named: Text(tr("后移", "Move later"))) { tool.change { $0.move(item.id, step: 1) } }
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private func grid(columns: Int, height: CGFloat, scroll: Bool) -> some View {
-        let gap = CountdownLayout.gap
+        let items = tool.list.items
         let source = drag.flatMap { hit($0.startLocation) }
-        let destination = drag.flatMap { hit($0.location) }
+        let destination = drag.flatMap { insertion($0.location, columns: columns) }
+        let layout = CountdownInsertion(ids: items.map(\.id), source: source, destination: destination)
         return ScrollView(.vertical, showsIndicators: scroll) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap) {
-                ForEach(tool.list.items) { item in
-                    card(item, height: height)
-                        .opacity(source == item.id ? 0.84 : 1)
-                        .offset(source == item.id ? drag?.translation ?? .zero : .zero)
-                        .background(GeometryReader { geometry in
-                            Color.clear.preference(key: CardFrames.self, value: [item.id: geometry.frame(in: .named("cards"))])
-                        })
-                        .overlay {
-                            if destination == item.id && source != item.id {
-                                RoundedRectangle(cornerRadius: 15).strokeBorder(Color.accentColor, lineWidth: 2)
-                                    .allowsHitTesting(false)
-                            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: CountdownLayout.gap), count: columns),
+                      spacing: CountdownLayout.gap) {
+                ForEach(items) { item in
+                    let lifted = source == item.id
+                    // Keep hit testing tied to the original slots while the cards move visually.
+                    ZStack {
+                        if layout.vacancy == item.id {
+                            let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            shape.fill(Color.accentColor.opacity(0.09))
+                                .overlay(shape.strokeBorder(Color.accentColor.opacity(0.85),
+                                                            style: StrokeStyle(lineWidth: 2, dash: [6, 5])))
+                                .accessibilityHidden(true)
                         }
-                        .zIndex(source == item.id ? 1 : 0)
+                        card(item, height: height)
+                            .background(lifted ? Color(nsColor: .windowBackgroundColor) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 15))
+                            .shadow(color: .black.opacity(lifted ? 0.25 : 0), radius: 9, y: 4)
+                            .scaleEffect(lifted && !reduceMotion ? 0.83 : 1)
+                            .opacity(lifted ? 0.92 : 1)
+                            .offset(lifted ? drag?.translation ?? .zero : layout.offset(for: item.id, frames: frames))
+                            .animation(!reduceMotion && !lifted && source != nil ? .easeOut(duration: 0.16) : nil,
+                                       value: layout.vacancy)
+                    }
+                    .frame(height: height)
+                    .background(GeometryReader { geometry in
+                        Color.clear.preference(key: CardFrames.self, value: [item.id: geometry.frame(in: .named("cards"))])
+                    })
+                    .zIndex(lifted ? 2 : layout.shifted[item.id] != nil ? 1 : 0)
                 }
             }
             .coordinateSpace(name: "cards")
@@ -255,14 +303,20 @@ struct CountdownBoard: View {
             .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("cards"))
                 .updating($drag) { value, state, _ in state = value }
                 .onEnded { value in
-                    guard let from = hit(value.startLocation), let to = hit(value.location), from != to else { return }
+                    guard let from = hit(value.startLocation),
+                          let to = insertion(value.location, columns: columns), from != to else { return }
                     tool.change { $0.move(from, onto: to) }
                 })
         }.scrollDisabled(!scroll)
     }
 
     private func hit(_ point: CGPoint) -> UUID? {
-        frames.first { $0.value.insetBy(dx: -5, dy: -5).contains(point) }?.key
+        frames.first { $0.value.contains(point) }?.key
+    }
+
+    private func insertion(_ point: CGPoint, columns: Int) -> UUID? {
+        guard let last = tool.list.items.last else { return nil }
+        return CountdownInsertion.slot(at: point, frames: frames, last: last.id, columns: columns)
     }
 
     private func monthView(_ date: Date) -> some View {
